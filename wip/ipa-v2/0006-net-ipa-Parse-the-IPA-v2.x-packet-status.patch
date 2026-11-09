@@ -1,7 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 73e9ca835c4165990297c6e28d33b77959358490 Mon Sep 17 00:00:00 2001
 From: psigod <psigod@example.com>
 Date: Fri, 6 Nov 2026 21:55:16 +0530
-Subject: [PATCH 6/8] net: ipa: Parse the IPA v2.x packet status
+Subject: [PATCH 06/14] net: ipa: Parse the IPA v2.x packet status
 
 IPA v2.x status opcodes are plain numbers (packet 0, new rule 1,
 dropped 2, suspended 3), not the single-bit values of IPA v3.0+, and
@@ -24,7 +24,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 96 insertions(+)
 
 diff --git a/drivers/net/ipa/ipa_endpoint.c b/drivers/net/ipa/ipa_endpoint.c
-index 0bd9b9fbbf..04327809cf 100644
+index 0bd9b9fbb..04327809c 100644
 --- a/drivers/net/ipa/ipa_endpoint.c
 +++ b/drivers/net/ipa/ipa_endpoint.c
 @@ -125,12 +125,108 @@ enum ipa_status_field_id {
@@ -136,3 +136,6 @@ index 0bd9b9fbbf..04327809cf 100644
  	switch (field) {
  	case STATUS_OPCODE:
  		return le32_get_bits(word[0], GENMASK(7, 0));
+-- 
+2.53.0
+

@@ -1,7 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 5c6552fc338a5f422707458be57f17b912c7842f Mon Sep 17 00:00:00 2001
 From: psigod <psigod@example.com>
 Date: Fri, 6 Nov 2026 21:52:40 +0530
-Subject: [PATCH 5/8] net: ipa: Add IPA v2.x versions and the IPA v2.5
+Subject: [PATCH 05/14] net: ipa: Add IPA v2.x versions and the IPA v2.5
  registers
 
 Add IPA_VERSION_2_0, 2_5 and 2_6L below IPA v3.0, and the IPA v2.5
@@ -34,7 +34,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 drivers/net/ipa/reg/ipa_reg-v2.5.c
 
 diff --git a/drivers/net/ipa/Makefile b/drivers/net/ipa/Makefile
-index e148ec3c1a..8e55f3d12b 100644
+index e148ec3c1..8e55f3d12 100644
 --- a/drivers/net/ipa/Makefile
 +++ b/drivers/net/ipa/Makefile
 @@ -2,7 +2,7 @@
@@ -47,7 +47,7 @@ index e148ec3c1a..8e55f3d12b 100644
  # Some IPA versions can reuse another set of GSI register definitions.
  GSI_REG_VERSIONS	:=	3.1 3.5.1 4.0 4.5 4.9 4.11 5.0
 diff --git a/drivers/net/ipa/ipa_reg.c b/drivers/net/ipa/ipa_reg.c
-index 30bd69f4c1..04a926e5df 100644
+index 30bd69f4c..04a926e5d 100644
 --- a/drivers/net/ipa/ipa_reg.c
 +++ b/drivers/net/ipa/ipa_reg.c
 @@ -16,11 +16,32 @@ static bool ipa_reg_id_valid(struct ipa *ipa, enum ipa_reg_id reg_id)
@@ -146,7 +146,7 @@ index 30bd69f4c1..04a926e5df 100644
  		return &ipa_regs_v3_1;
  	case IPA_VERSION_3_5_1:
 diff --git a/drivers/net/ipa/ipa_reg.h b/drivers/net/ipa/ipa_reg.h
-index 61b7c441ae..3cb8c4abff 100644
+index 61b7c441a..3cb8c4abf 100644
 --- a/drivers/net/ipa/ipa_reg.h
 +++ b/drivers/net/ipa/ipa_reg.h
 @@ -52,6 +52,7 @@ struct ipa;
@@ -166,7 +166,7 @@ index 61b7c441ae..3cb8c4abff 100644
  extern const struct regs ipa_regs_v3_5_1;
  extern const struct regs ipa_regs_v4_2;
 diff --git a/drivers/net/ipa/ipa_sysfs.c b/drivers/net/ipa/ipa_sysfs.c
-index 8b805a9d49..15587a5a51 100644
+index 8b805a9d4..15587a5a5 100644
 --- a/drivers/net/ipa/ipa_sysfs.c
 +++ b/drivers/net/ipa/ipa_sysfs.c
 @@ -13,6 +13,12 @@
@@ -183,7 +183,7 @@ index 8b805a9d49..15587a5a51 100644
  		return "3.0";
  	case IPA_VERSION_3_1:
 diff --git a/drivers/net/ipa/ipa_version.h b/drivers/net/ipa/ipa_version.h
-index c157c72a5b..f150eea0fc 100644
+index c157c72a5..f150eea0f 100644
 --- a/drivers/net/ipa/ipa_version.h
 +++ b/drivers/net/ipa/ipa_version.h
 @@ -10,6 +10,9 @@
@@ -208,7 +208,7 @@ index c157c72a5b..f150eea0fc 100644
  	IPA_VERSION_3_5,
 diff --git a/drivers/net/ipa/reg/ipa_reg-v2.5.c b/drivers/net/ipa/reg/ipa_reg-v2.5.c
 new file mode 100644
-index 0000000000..a80802f0cb
+index 000000000..a80802f0c
 --- /dev/null
 +++ b/drivers/net/ipa/reg/ipa_reg-v2.5.c
 @@ -0,0 +1,229 @@
@@ -441,3 +441,6 @@ index 0000000000..a80802f0cb
 +	.reg_count	= ARRAY_SIZE(reg_array),
 +	.reg		= reg_array,
 +};
+-- 
+2.53.0
+

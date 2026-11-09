@@ -1,7 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From a39fb06bcc6c4c9197201836354d77e6be2e6721 Mon Sep 17 00:00:00 2001
 From: Sireesh Kodali <sireeshkodali1@gmail.com>
 Date: Fri, 6 Nov 2026 21:43:56 +0530
-Subject: [PATCH 4/8] dmaengine: qcom: bam_dma: Add support for metadata
+Subject: [PATCH 04/14] dmaengine: qcom: bam_dma: Add support for metadata
 
 Some devices (like the IPA block) do not send the size of the DMA
 transaction in band. Instead, the IPA driver needs to get the size of
@@ -15,7 +15,7 @@ Signed-off-by: Sireesh Kodali <sireeshkodali1@gmail.com>
  1 file changed, 74 insertions(+)
 
 diff --git a/drivers/dma/qcom/bam_dma.c b/drivers/dma/qcom/bam_dma.c
-index a8cfa0a213..d256826b25 100644
+index a8cfa0a21..d256826b2 100644
 --- a/drivers/dma/qcom/bam_dma.c
 +++ b/drivers/dma/qcom/bam_dma.c
 @@ -72,6 +72,11 @@ struct bam_async_desc {
@@ -134,3 +134,6 @@ index a8cfa0a213..d256826b25 100644
  	bdev->common.device_alloc_chan_resources = bam_alloc_chan;
  	bdev->common.device_free_chan_resources = bam_free_chan;
  	bdev->common.device_prep_slave_sg = bam_prep_slave_sg;
+-- 
+2.53.0
+

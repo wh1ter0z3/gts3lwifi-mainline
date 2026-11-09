@@ -1,7 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From f099e2b0892b2f5a4f762b53929dd87a971ecf0f Mon Sep 17 00:00:00 2001
 From: Sireesh Kodali <sireeshkodali1@gmail.com>
 Date: Fri, 6 Nov 2026 21:55:19 +0530
-Subject: [PATCH 8/8] net: ipa: Add timeout for ipa_cmd_pipeline_clear_wait
+Subject: [PATCH 08/14] net: ipa: Add timeout for ipa_cmd_pipeline_clear_wait
 
 Sometimes the pipeline clear fails, and when it does, having a hang in
 kernel is ugly. The timeout gives us a nice error message. Note that
@@ -17,7 +17,7 @@ Signed-off-by: psigod <psigod@example.com>
  1 file changed, 4 insertions(+), 1 deletion(-)
 
 diff --git a/drivers/net/ipa/ipa_cmd.c b/drivers/net/ipa/ipa_cmd.c
-index 984311a9a5..94bf290ce1 100644
+index 984311a9a..94bf290ce 100644
 --- a/drivers/net/ipa/ipa_cmd.c
 +++ b/drivers/net/ipa/ipa_cmd.c
 @@ -616,7 +616,10 @@ u32 ipa_cmd_pipeline_clear_count(void)
@@ -32,3 +32,6 @@ index 984311a9a5..94bf290ce1 100644
  }
  
  /* Allocate a transaction for the command TX endpoint */
+-- 
+2.53.0
+

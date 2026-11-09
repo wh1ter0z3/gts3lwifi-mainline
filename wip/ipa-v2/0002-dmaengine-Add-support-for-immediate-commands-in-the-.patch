@@ -1,7 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 5f20e75b665db213d5020cb121a2522e233db091 Mon Sep 17 00:00:00 2001
 From: Sireesh Kodali <sireeshkodali1@gmail.com>
 Date: Sun, 19 Sep 2021 20:13:20 +0530
-Subject: [PATCH 2/8] dmaengine: Add support for immediate commands in the
+Subject: [PATCH 02/14] dmaengine: Add support for immediate commands in the
  client API
 
 Immediate commands are needed by the IPA network driver, so that it can
@@ -13,7 +13,7 @@ Signed-off-by: Sireesh Kodali <sireeshkodali1@gmail.com>
  1 file changed, 4 insertions(+)
 
 diff --git a/include/linux/dmaengine.h b/include/linux/dmaengine.h
-index fe33a20abc..bd13753d6c 100644
+index fe33a20ab..bd13753d6 100644
 --- a/include/linux/dmaengine.h
 +++ b/include/linux/dmaengine.h
 @@ -200,6 +200,9 @@ struct dma_vec {
@@ -34,3 +34,6 @@ index fe33a20abc..bd13753d6c 100644
  };
  
  /**
+-- 
+2.53.0
+

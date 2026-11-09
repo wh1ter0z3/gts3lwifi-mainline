@@ -1,7 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 8dda8a158f0958036f14dad204d23626d384d312 Mon Sep 17 00:00:00 2001
 From: Sireesh Kodali <sireeshkodali1@gmail.com>
 Date: Sun, 19 Sep 2021 20:13:21 +0530
-Subject: [PATCH 3/8] dmaengine: qcom: bam_dma: Add support for immediate
+Subject: [PATCH 03/14] dmaengine: qcom: bam_dma: Add support for immediate
  commands
 
 Immediate commands are needed by the IPA driver to send commands to the
@@ -14,7 +14,7 @@ Signed-off-by: Sireesh Kodali <sireeshkodali1@gmail.com>
  1 file changed, 3 insertions(+)
 
 diff --git a/drivers/dma/qcom/bam_dma.c b/drivers/dma/qcom/bam_dma.c
-index 05a3b1f9e0..a8cfa0a213 100644
+index 05a3b1f9e..a8cfa0a21 100644
 --- a/drivers/dma/qcom/bam_dma.c
 +++ b/drivers/dma/qcom/bam_dma.c
 @@ -59,6 +59,7 @@ struct bam_desc_hw {
@@ -34,3 +34,6 @@ index 05a3b1f9e0..a8cfa0a213 100644
  
  			desc->addr = cpu_to_le32(sg_dma_address(sg) +
  						 curr_offset);
+-- 
+2.53.0
+

@@ -1,7 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From da9486292c3fe80c3bcfb827a8c1b93a3cb193d9 Mon Sep 17 00:00:00 2001
 From: psigod <psigod@example.com>
 Date: Fri, 6 Nov 2026 21:55:18 +0530
-Subject: [PATCH 7/8] net: ipa: Number IPA v2.x interrupts
+Subject: [PATCH 07/14] net: ipa: Number IPA v2.x interrupts
 
 IPA v2.x has two more microcontroller queue interrupts than IPA v3.0+
 (bits 8 and 9), so from PROC_UC_ACK_Q_NOT_EMPTY on its interrupt bits
@@ -21,7 +21,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 48 insertions(+), 10 deletions(-)
 
 diff --git a/drivers/net/ipa/ipa_interrupt.c b/drivers/net/ipa/ipa_interrupt.c
-index 131b9cc942..93e0075986 100644
+index 131b9cc94..93e007598 100644
 --- a/drivers/net/ipa/ipa_interrupt.c
 +++ b/drivers/net/ipa/ipa_interrupt.c
 @@ -61,8 +61,8 @@ static void ipa_interrupt_suspend_clear_all(struct ipa_interrupt *interrupt)
@@ -131,3 +131,6 @@ index 131b9cc942..93e0075986 100644
  		return;
  
  	weight = bitmap_weight(interrupt->suspend_enabled, ipa->endpoint_count);
+-- 
+2.53.0
+

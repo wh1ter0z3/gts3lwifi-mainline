@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * WIP: IPA v2.5 for MSM8996 (wip/ipa-v2 patches), for a DTS with the modem
+ * running (SM-T825; the T820's APQ8096 also has the block). From the stock
+ * qcom,ipa@680000 node: IPA wrapper 0x680000 (registers 0x40000 into it,
+ * IPA SRAM 0x5000 after the registers), BAM 0x684000, "ipa-irq" SPI 333,
+ * "bam-irq" SPI 432, IPA clock from the RPM, BAM controlled by the IPA/modem
+ * ("qcom,ipa-bam-remote-mode"), AP execution environment 0. AP pipes are
+ * BAM pipes 2-5 (downstream ep_mapping). No SMP2P handshake on IPA v2.x.
+ */
+
+/ {
+	soc@0 {
+		ipa_bam: dma-controller@684000 {
+			compatible = "qcom,bam-v1.7.0";
+			reg = <0x00684000 0x26934>;
+			interrupts = <GIC_SPI 432 IRQ_TYPE_LEVEL_HIGH>;
+			#dma-cells = <1>;
+			qcom,ee = <0>;
+			qcom,controlled-remotely;
+			num-channels = <20>;
+			qcom,num-ees = <4>;
+		};
+
+		ipa: ipa@6c0000 {
+			compatible = "qcom,msm8996-ipa";
+			reg = <0x006c0000 0x5000>,
+			      <0x006c5000 0x2000>;
+			reg-names = "ipa-reg",
+				    "ipa-shared";
+			interrupts-extended = <&intc GIC_SPI 333 IRQ_TYPE_LEVEL_HIGH>;
+			interrupt-names = "ipa";
+			clocks = <&rpmcc RPM_SMD_IPA_CLK>;
+			clock-names = "core";
+			interconnects = <&a2noc MASTER_IPA &bimc SLAVE_EBI_CH0>;
+			interconnect-names = "memory";
+			dmas = <&ipa_bam 3>, <&ipa_bam 2>, <&ipa_bam 4>, <&ipa_bam 5>;
+			dma-names = "cmd", "lan-rx", "wan-tx", "wan-rx";
+			qcom,gsi-loader = "skip";
+			status = "disabled";
+		};
+	};
+};
