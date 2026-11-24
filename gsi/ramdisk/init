@@ -369,7 +369,8 @@ else
 	# mdev (standalone) first, for devices that appear from here on
 	if [ $STANDALONE = 1 ]; then
 		chroot $H /bin/mdev -d
-		for p in $(pidof mdev); do echo -1000 > /proc/$p/oom_score_adj; done
+		MDEV=$(pidof mdev)	# /proc moves into Android's root later
+		for p in $MDEV; do echo -1000 > /proc/$p/oom_score_adj; done
 	fi
 	# What the hardware asks for, as udev would load it (MODALIAS: not every
 	# bus has a modalias attribute, SLIMbus doesn't), twice for devices behind
@@ -377,6 +378,14 @@ else
 	ma() { mp -a $(cat /sys/bus/*/devices/*/uevent 2>/dev/null | sed -n 's/^MODALIAS=//p' | sort -u); }
 	ma; sleep 2; ma
 	log "udev: none, loaded modules by modalias; mdev: $(pidof mdev)"
+fi
+# What a full Android session loads (the vendor's list): before Android, so
+# nothing has to be loaded on request later (the kernel's own module requests
+# from netd, wpa_supplicant... are refused under an enforcing policy)
+L=/vendor/lib/modules/modules.load.gts3
+if [ $STANDALONE = 1 ] && [ -f $L ]; then
+	mp -a $(grep -v '^#' $L) 2>/dev/null
+	log "modules from the vendor's list: $(wc -l < /proc/modules) loaded"
 fi
 [ "$VKMS" = 1 ] && { mp -a drm_kms_helper drm_shmem_helper; mp vkms || log "no vkms"; }
 # netd's (legacy) iptables loads x_tables/ip_tables itself, by running
@@ -588,8 +597,17 @@ A="$A androidboot.init_fatal_reboot_target=gsi-fatal androidboot.verifiedbootsta
 [ $FIRSTBOOT = 0 ] || A="$A androidboot.gsi.firstboot=1"
 # Who owns USB: our vendor sets up Android's gadget only for "android"
 A="$A androidboot.gsi.usb=$USB"
-printf '%s %s\n' "$(cat /proc/cmdline)" "$A" > /tmp/cmdline
-mount --bind /tmp/cmdline /proc/cmdline || fail "bind /proc/cmdline"
+# on a tmpfs of its own, labelled as /proc/cmdline is (SELinux applies
+# context= once Android loads the policy), so its readers may read it
+C=/tmp/cmdline
+mkdir -p /cmdl
+if mount -t tmpfs -o size=64k,mode=0755,context=u:object_r:proc_cmdline:s0 tmpfs /cmdl 2>/tmp/cmdl.err; then
+	C=/cmdl/cmdline
+else
+	log "cmdline: no labelled tmpfs ($(cat /tmp/cmdl.err)), /tmp instead"
+fi
+printf '%s %s\n' "$(cat /proc/cmdline)" "$A" > $C
+mount --bind $C /proc/cmdline || fail "bind /proc/cmdline"
 
 # A Waydroid vendor finds the compositor through /vendor/waydroid.prop:
 # bind a copy with our paths over it
@@ -645,8 +663,11 @@ on early-init
     setprop sys.use_memfd true
     # init.rc blanks these (no module autoloading, no sysrq); this file is
     # parsed after it, so its early-init runs later
-    write /proc/sys/kernel/modprobe /dev/gsi/modprobe
     write /proc/sys/kernel/sysrq 1
+# module autoloading through our helper only in a debug boot (gsi.usb=net):
+# a user's boot has the vendor's modules loaded and ueventd for the rest
+on early-init && property:ro.boot.gsi.usb=net
+    write /proc/sys/kernel/modprobe /dev/gsi/modprobe
 on property:sys.use_memfd=false
     setprop sys.use_memfd true
 
@@ -746,7 +767,11 @@ mount -t devpts devpts $D/pts
 mount -t binder binder $D/binderfs -o stats=global && chmod 0755 $D/binderfs &&
 	for b in binder hwbinder vndbinder; do
 		chmod 0666 $D/binderfs/$b	# as init.rc does; servicemanagers run as system
-		ln -s /dev/binderfs/$b $D/$b
+		# the node itself (a bind mount, not a link): binderfs's nodes get
+		# their labels from the policy (binder_device, ...), a link made here
+		# would keep tmpfs's, which no domain may follow under an enforcing
+		# policy (and vendor init may not relabel)
+		: > $D/$b && mount --bind $D/binderfs/$b $D/$b || ln -s /dev/binderfs/$b $D/$b
 	done
 mount -t tmpfs -o mode=0755,uid=0,gid=1000 tmpfs $N/mnt
 mkdir -p $N$SMA $N/mnt/vendor/gsilog $N/mnt/product
@@ -763,12 +788,24 @@ mount --move /sys/kernel/config $N/config 2>/dev/null || mount -t configfs none 
 if [ $STANDALONE = 1 ]; then MPH="/mnt/vendor/gsihost /bin/busybox modprobe"
 else MPH="/mnt/vendor/pmos /sbin/modprobe"; fi
 mkdir -p $D/gsi
+# No ashmem in mainline Linux: Android needs sys.use_memfd=true, and its
+# init.rc sets it false (system_server dies on "Failed to create ashmem").
+# Vendor init may not set this system property under an enforcing policy, so
+# the system's own init.rc says true here (a copy over the read-only file)
+R=$N/system/etc/init/hw/init.rc
+if grep -q "setprop sys.use_memfd false" $R 2>/dev/null; then
+	sed 's/setprop sys.use_memfd false/setprop sys.use_memfd true/' $R > $D/gsi/init.rc &&
+		mount --bind $D/gsi/init.rc $R && log "init.rc: sys.use_memfd true"
+fi
 cat > $D/gsi/modprobe <<EOT
 #!/vendor/bin/busybox sh
 exec /vendor/bin/busybox chroot $MPH "\$@"
 EOT
 chmod 0755 $D/gsi/modprobe
-echo /dev/gsi/modprobe > $N/proc/sys/kernel/modprobe
+# With USB left to Android (a user's boot) the vendor's list is loaded already
+# and ueventd loads the modules of later devices: no helper in the kernel's
+# domain, which an enforcing policy refuses anyway
+[ "$USB" = android ] || echo /dev/gsi/modprobe > $N/proc/sys/kernel/modprobe
 
 # Debug shell (on the USB link only; /sys is in the new root by now) and
 # watchdog, rooted in the new root so
@@ -778,18 +815,36 @@ if [ -e $N/sys/class/net/gsi0 ]; then
 	chroot $N $B setsid $B nc -lk -s 172.16.42.1 -p 23 -e /vendor/bin/gsi-login &
 	echo -1000 > $N/proc/$!/oom_score_adj
 fi
-if [ -c $N/dev/watchdog ]; then
+# With USB left to Android (gsi.usb=android) Android's watchdogd feeds it
+# (the vendor's, or the system's): processes started here keep the kernel's
+# SELinux domain, and an enforcing policy refuses them the device
+if [ -c $N/dev/watchdog ] && [ "$USB" != android ]; then
 	chroot $N $B setsid $B watchdog -F -t 5 -T 30 /dev/watchdog &
 	echo -1000 > $N/proc/$!/oom_score_adj
+elif [ -c /dev/watchdog ]; then
+	# A dead man's switch until Android's watchdogd opens it: armed with an
+	# 8-minute timeout and left armed (busybox is killed before it can
+	# disarm it), so a boot that hangs before watchdogd resets the tablet
+	watchdog -F -t 60 -T 480 /dev/watchdog & WD=$!
+	sleep 1; kill -9 $WD 2>/dev/null && log "watchdog: armed for 8 min, for Android's watchdogd"
+fi
+# Android's ueventd loads the modules of devices that appear from now on when
+# the vendor has its index (/vendor/lib/modules/modules.dep): mdev stops
+if [ $STANDALONE = 1 ] && [ -f $N/vendor/lib/modules/modules.dep ]; then
+	[ -n "${MDEV:-}" ] && kill $MDEV 2>/dev/null && log "mdev: stopped, ueventd loads modules"
 fi
 
 # The kernel log streamers must survive switch_root: restart them from the new root
 mount --move /log $N/mnt/vendor/gsilog
 kill $LOG1 $LOG2 $(pidof cat) 2>/dev/null
-chroot $N $B setsid $B sh -c "while :; do $B cat /dev/kmsg >> /mnt/vendor/gsilog/boot.log 2>/dev/null; $B sleep 1; done" &
-echo -1000 > $N/proc/$!/oom_score_adj
-chroot $N $B setsid $B sh -c "while :; do $B sync; $B sleep 1; done" &
-echo -1000 > $N/proc/$!/oom_score_adj
+# (debug aids in the kernel's domain: under an enforcing policy they could
+# only fail once a second, waking the tablet for nothing)
+if [ "$SELINUX" = permissive ]; then
+	chroot $N $B setsid $B sh -c "while :; do $B cat /dev/kmsg >> /mnt/vendor/gsilog/boot.log 2>/dev/null; $B sleep 1; done" &
+	echo -1000 > $N/proc/$!/oom_score_adj
+	chroot $N $B setsid $B sh -c "while :; do $B sync; $B sleep 1; done" &
+	echo -1000 > $N/proc/$!/oom_score_adj
+fi
 
 # Keep the USB link usable under Android: netd replaces the routing policy
 # (RouteController flushes the rules and makes everything outside its
