@@ -597,15 +597,8 @@ A="$A androidboot.init_fatal_reboot_target=gsi-fatal androidboot.verifiedbootsta
 [ $FIRSTBOOT = 0 ] || A="$A androidboot.gsi.firstboot=1"
 # Who owns USB: our vendor sets up Android's gadget only for "android"
 A="$A androidboot.gsi.usb=$USB"
-# on a tmpfs of its own, labelled as /proc/cmdline is (SELinux applies
-# context= once Android loads the policy), so its readers may read it
+# (Android's init gives it /proc/cmdline's label at early-init: see init.rc)
 C=/tmp/cmdline
-mkdir -p /cmdl
-if mount -t tmpfs -o size=64k,mode=0755,context=u:object_r:proc_cmdline:s0 tmpfs /cmdl 2>/tmp/cmdl.err; then
-	C=/cmdl/cmdline
-else
-	log "cmdline: no labelled tmpfs ($(cat /tmp/cmdl.err)), /tmp instead"
-fi
 printf '%s %s\n' "$(cat /proc/cmdline)" "$A" > $C
 mount --bind $C /proc/cmdline || fail "bind /proc/cmdline"
 
@@ -788,14 +781,18 @@ mount --move /sys/kernel/config $N/config 2>/dev/null || mount -t configfs none 
 if [ $STANDALONE = 1 ]; then MPH="/mnt/vendor/gsihost /bin/busybox modprobe"
 else MPH="/mnt/vendor/pmos /sbin/modprobe"; fi
 mkdir -p $D/gsi
-# No ashmem in mainline Linux: Android needs sys.use_memfd=true, and its
-# init.rc sets it false (system_server dies on "Failed to create ashmem").
-# Vendor init may not set this system property under an enforcing policy, so
-# the system's own init.rc says true here (a copy over the read-only file)
+# The system's own init.rc, a copy over the read-only file, for what only
+# init itself may do under an enforcing policy (vendor init may not):
+# - No ashmem in mainline Linux: Android needs sys.use_memfd=true, and init.rc
+#   sets it false (system_server dies on "Failed to create ashmem")
+# - our /proc/cmdline was made before the policy was loaded, so it has the
+#   ramdisk's label: relabel it first thing (the vendor's file_contexts) so
+#   its readers (misctrl, kcmdlinectrl, ...) may read it
 R=$N/system/etc/init/hw/init.rc
 if grep -q "setprop sys.use_memfd false" $R 2>/dev/null; then
-	sed 's/setprop sys.use_memfd false/setprop sys.use_memfd true/' $R > $D/gsi/init.rc &&
-		mount --bind $D/gsi/init.rc $R && log "init.rc: sys.use_memfd true"
+	sed 's/setprop sys.use_memfd false/setprop sys.use_memfd true/
+		s/^on early-init$/&\n    restorecon \/proc\/cmdline/' $R > $D/gsi/init.rc &&
+		mount --bind $D/gsi/init.rc $R && log "init.rc: sys.use_memfd true, cmdline relabelled"
 fi
 cat > $D/gsi/modprobe <<EOT
 #!/vendor/bin/busybox sh

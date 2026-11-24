@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- vtest: runs the vendor's media tests (dectest) inside an app's sandbox
+     (untrusted_app), where the codec services call back as they do for real
+     players; adb's shell domain gets no codec callbacks under an enforcing
+     policy. Results: run-as org.gts3.vtest cat files/result.txt -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.gts3.vtest">
+    <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="30" />
+    <application android:label="vtest" android:debuggable="true"
+        android:extractNativeLibs="true" android:hasCode="true">
+        <activity android:name=".Main" android:exported="true" />
+    </application>
+</manifest>
