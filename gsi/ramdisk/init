@@ -415,12 +415,14 @@ done
 
 # Bluetooth (QCA6174 on the UART): hci0 stays an unconfigured controller until
 # it has a public address, and Android's btlinux HAL waits for a configured one
-# forever. gts3-bdaddr (ours in the vendor image, or pmOS's) reads Samsung's
+# forever. gts3-bdaddr (ours in this ramdisk, older vendor images carry one
+# too, or pmOS's) reads Samsung's
 # address from efs (read-only) and sets it, which starts the controller's
 # firmware download: here, while the system is idle (under Android's boot load
 # the UART download failed)
 BDADDR=
-if [ $STANDALONE = 1 ]; then BDADDR="/vendor/bin/gts3-bdaddr $FP/efs/bluetooth/bt_addr"
+if [ $STANDALONE = 1 ] && [ -x /bin/gts3-bdaddr ]; then BDADDR="/bin/gts3-bdaddr $FP/efs/bluetooth/bt_addr"
+elif [ $STANDALONE = 1 ]; then BDADDR="/vendor/bin/gts3-bdaddr $FP/efs/bluetooth/bt_addr"
 elif [ -x /pmos/usr/sbin/gts3-bdaddr ]; then BDADDR="$U /usr/sbin/gts3-bdaddr"
 fi
 if [ -n "$BDADDR" ]; then

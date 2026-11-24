@@ -1,6 +1,6 @@
 #!/bin/sh
-# Builds gts3-bdaddr (static) with the Android NDK; it goes to the vendor
-# image's /vendor/bin.
+# Builds gts3-bdaddr (static) with the Android NDK; it goes to the boot
+# ramdisk's /bin (tools/mkgsiboot.sh).
 # usage: NDK=<android-ndk dir> sh build.sh
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
