@@ -20,8 +20,9 @@
 
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
 
-// a surface's producer (the codec service) calls back into this process:
-// binder threads, from libbinder_ndk's platform API (not in the NDK headers)
+// the codec service calls back into this process (a surface's producer, the
+// buffer pool's sender registration): binder threads, from libbinder_ndk's
+// platform API (not in the NDK headers)
 static void binder_threads(void)
 {
 	void *l = dlopen("libbinder_ndk.so", RTLD_NOW);
@@ -62,8 +63,8 @@ int main(int argc, char **argv)
 	AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_WIDTH, &w);
 	AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_HEIGHT, &h);
 	AImageReader *rd = NULL; ANativeWindow *win = NULL;
+	binder_threads();
 	if (surface) {
-		binder_threads();
 		if (AImageReader_newWithUsage(w, h, AIMAGE_FORMAT_YUV_420_888, AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN, 4, &rd) ||
 		    AImageReader_getWindow(rd, &win)) { printf("image reader failed\n"); return 1; }
 	}
