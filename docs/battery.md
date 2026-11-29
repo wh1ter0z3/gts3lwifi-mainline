@@ -443,7 +443,10 @@ value, from EFS mounted read only; EFS is never written.
 
 Tested on the SM-T820 (2026-11-29): a scale of 940 shows a 28% reading as
 30%, the bounds hold (500 -> 693, 2000 -> 1287), and a saved 950 came back
-after a reboot. The full-charge scaling waits for a full charge.
+after a reboot. A full charge on a 1.8 A wall charger (29 -> 95% in 3 h 18 min,
+at 4.30 V from about 77%): the charger reported full at 95% (285 mA) and the
+tablet showed 100% within the minute, scale 953, saved by the 30-minute timer.
+A tester's replacement battery reported full at 90% (330 mA) before this.
 
 ## Fuel gauge registers
 
