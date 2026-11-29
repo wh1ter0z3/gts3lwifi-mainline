@@ -1,0 +1,301 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: psigod <psigod@example.com>
+Date: Sun, 29 Nov 2026 20:30:00 +0530
+Subject: [PATCH] power: supply: sm5705_fuel_gauge: Scale the capacity like
+ Samsung's driver
+
+With a replacement battery the gauge read 94% when the charger reported
+the battery full, and the tablet never showed more. Samsung's driver
+(capacity_calculation_type 0x1f in the stock device tree) scales the
+gauge's state of charge so that its reading at a full charge shows as
+100%, and moves the shown value by at most a percent per update, never up
+without a charger.
+
+Do the same: while the charger reports full, the reading becomes the shown
+capacity plus 1% (so it climbs to 100%), and 100% when charging stops
+after a full charge; not from a reading below 70%, and the scale stays
+between 69.3% and 128.7% of the gauge's range. The shown value follows the
+scaled one by a percent per poll, and is taken as is at probe and after a
+resume.
+
+Samsung keeps the scale in /efs/Battery/batt_capacity_max; a new
+capacity_max attribute (0.1% of the gauge's range, 1000 = unscaled) lets
+user space keep it across boots.
+---
+diff --git a/drivers/power/supply/sm5705_fuel_gauge.c b/drivers/power/supply/sm5705_fuel_gauge.c
+--- a/drivers/power/supply/sm5705_fuel_gauge.c
++++ b/drivers/power/supply/sm5705_fuel_gauge.c
+@@ -20,6 +20,7 @@
+ #include <linux/iio/consumer.h>
+ #include <linux/minmax.h>
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/of.h>
+ #include <linux/power_supply.h>
+ #include <linux/workqueue.h>
+@@ -41,6 +42,16 @@
+ /* with a charger: well inside UPower's 20 s before its critical action */
+ #define SM5705_CHARGER_POLL_INTERVAL	(2 * HZ)
+ 
++/*
++ * The percentage as Samsung shows it (capacity_calculation_type 0x1f in the
++ * stock device tree): the gauge's own state of charge, in 0.1%, scaled so
++ * that its reading at a full charge is 100%. Samsung keeps the scale in
++ * /efs/Battery/batt_capacity_max; here user space may keep it through the
++ * capacity_max attribute.
++ */
++#define SM5705_CAPACITY_MAX		1000	/* 100.0% */
++#define SM5705_CAPACITY_MAX_MARGIN	300	/* scale between 70% and 130% */
++
+ struct sm5705_fg {
+ 	struct i2c_client *client;
+ 	struct power_supply *psy;
+@@ -48,6 +59,10 @@
+ 	int last_capacity;
+ 	int last_status;
+ 	bool last_draining;
++	struct mutex lock;	/* the shown capacity and its scale */
++	int capacity_max;	/* gauge reading that shows as 100%, 0.1% */
++	int capacity;		/* the percentage shown, 0-100 */
++	bool resync;		/* show the scaled value as is next time */
+ 	struct iio_channel *therm;
+ 	s32 *therm_table;	/* pairs of millidegrees and ADC code, code rising */
+ 	int therm_points;
+@@ -58,15 +73,72 @@
+ 	return i2c_smbus_read_word_data(fg->client, reg);
+ }
+ 
+-/* SOC: integer percent in bits 15:8, 1/256 percent in bits 7:0 */
+-static int sm5705_fg_capacity(struct sm5705_fg *fg, int *val)
++/* SOC: integer percent in bits 15:8, 1/256 percent in bits 7:0; in 0.1% */
++static int sm5705_fg_raw_soc(struct sm5705_fg *fg, int *val)
+ {
+ 	int ret = sm5705_fg_read(fg, SM5705_REG_SOC);
+ 
+ 	if (ret < 0)
+ 		return ret;
+ 
+-	*val = clamp((ret + 128) >> 8, 0, 100);
++	*val = clamp((ret * 10 + 128) >> 8, 0, 1000);
++	return 0;
++}
++
++/* the raw reading on the current scale, in whole percent */
++static int sm5705_fg_scaled(struct sm5705_fg *fg, int raw)
++{
++	return clamp(raw * 1000 / fg->capacity_max, 0, 1000) / 10;
++}
++
++/* Samsung's bounds for a scale set from outside */
++static int sm5705_fg_check_capacity_max(int capacity_max)
++{
++	return clamp(capacity_max,
++		     (SM5705_CAPACITY_MAX - SM5705_CAPACITY_MAX_MARGIN) * 100 / 101,
++		     (SM5705_CAPACITY_MAX + SM5705_CAPACITY_MAX_MARGIN) * 100 / 101);
++}
++
++/*
++ * Samsung's dynamic scale, at a full charge: the gauge's reading becomes the
++ * shown capacity plus 1%. Called with the shown capacity while the charger
++ * reports full (so it climbs a percent per poll, to 100%) and with 100 when
++ * charging stops after a full charge. Not with a reading below 70%.
++ */
++static void sm5705_fg_dynamic_scale(struct sm5705_fg *fg, int raw, int capacity)
++{
++	if (raw < SM5705_CAPACITY_MAX - SM5705_CAPACITY_MAX_MARGIN)
++		return;
++
++	raw = min(raw, SM5705_CAPACITY_MAX + SM5705_CAPACITY_MAX_MARGIN);
++	fg->capacity_max = raw * 100 / (capacity + 1);
++}
++
++/*
++ * The shown capacity as Samsung updates it: at most a percent per update
++ * ("atomic"), and not up without a charger ("skip abnormal").
++ */
++static void sm5705_fg_update_capacity(struct sm5705_fg *fg, int raw,
++				      bool charger)
++{
++	int cap = sm5705_fg_scaled(fg, raw);
++
++	if (fg->resync) {
++		fg->resync = false;
++	} else {
++		if (cap > fg->capacity)
++			cap = charger ? fg->capacity + 1 : fg->capacity;
++		else if (cap < fg->capacity)
++			cap = fg->capacity - 1;
++	}
++	fg->capacity = cap;
++}
++
++static int sm5705_fg_capacity(struct sm5705_fg *fg, int *val)
++{
++	mutex_lock(&fg->lock);
++	*val = fg->capacity;
++	mutex_unlock(&fg->lock);
+ 	return 0;
+ }
+ 
+@@ -152,9 +224,7 @@
+ 	ret = sm5705_fg_current(fg, &curr);
+ 	if (ret)
+ 		return ret;
+-	ret = sm5705_fg_capacity(fg, &cap);
+-	if (ret)
+-		return ret;
++	sm5705_fg_capacity(fg, &cap);
+ 
+ 	if (curr > SM5705_IDLE_CURRENT_UA)
+ 		*val = POWER_SUPPLY_STATUS_CHARGING;
+@@ -204,6 +274,48 @@
+ 	POWER_SUPPLY_PROP_TEMP,
+ };
+ 
++static ssize_t capacity_max_show(struct device *dev,
++				 struct device_attribute *attr, char *buf)
++{
++	struct sm5705_fg *fg = power_supply_get_drvdata(to_power_supply(dev));
++	int val;
++
++	mutex_lock(&fg->lock);
++	val = fg->capacity_max;
++	mutex_unlock(&fg->lock);
++	return sysfs_emit(buf, "%d\n", val);
++}
++
++/* like Samsung's batt_capacity_max: restore the scale kept from before */
++static ssize_t capacity_max_store(struct device *dev,
++				  struct device_attribute *attr,
++				  const char *buf, size_t count)
++{
++	struct sm5705_fg *fg = power_supply_get_drvdata(to_power_supply(dev));
++	int val, raw, ret;
++
++	ret = kstrtoint(buf, 10, &val);
++	if (ret)
++		return ret;
++
++	mutex_lock(&fg->lock);
++	fg->capacity_max = sm5705_fg_check_capacity_max(val);
++	fg->resync = true;
++	if (!sm5705_fg_raw_soc(fg, &raw))
++		sm5705_fg_update_capacity(fg, raw, true);
++	mutex_unlock(&fg->lock);
++
++	power_supply_changed(fg->psy);
++	return count;
++}
++static DEVICE_ATTR_RW(capacity_max);
++
++static struct attribute *sm5705_fg_attrs[] = {
++	&dev_attr_capacity_max.attr,
++	NULL
++};
++ATTRIBUTE_GROUPS(sm5705_fg);
++
+ static const struct power_supply_desc sm5705_fg_desc = {
+ 	.name = "sm5705-battery",
+ 	.type = POWER_SUPPLY_TYPE_BATTERY,
+@@ -226,14 +338,27 @@
+ static void sm5705_fg_work(struct work_struct *work)
+ {
+ 	struct sm5705_fg *fg = container_of(work, struct sm5705_fg, work.work);
+-	int cap, status, curr;
++	int cap, status, curr, raw;
+ 	bool draining, changed = false;
+ 
+-	if (!sm5705_fg_capacity(fg, &cap) && !sm5705_fg_status(fg, &status) &&
+-	    (cap != fg->last_capacity || status != fg->last_status)) {
+-		fg->last_capacity = cap;
+-		fg->last_status = status;
+-		changed = true;
++	if (!sm5705_fg_status(fg, &status) && !sm5705_fg_raw_soc(fg, &raw)) {
++		mutex_lock(&fg->lock);
++		if (status == POWER_SUPPLY_STATUS_FULL && fg->capacity < 100)
++			sm5705_fg_dynamic_scale(fg, raw, fg->capacity);
++		else if (fg->last_status == POWER_SUPPLY_STATUS_FULL &&
++			 (status == POWER_SUPPLY_STATUS_NOT_CHARGING ||
++			  status == POWER_SUPPLY_STATUS_DISCHARGING))
++			sm5705_fg_dynamic_scale(fg, raw, 100);
++		sm5705_fg_update_capacity(fg, raw,
++					  status != POWER_SUPPLY_STATUS_DISCHARGING);
++		cap = fg->capacity;
++		mutex_unlock(&fg->lock);
++
++		if (cap != fg->last_capacity || status != fg->last_status) {
++			fg->last_capacity = cap;
++			fg->last_status = status;
++			changed = true;
++		}
+ 	}
+ 
+ 	/* a few mA either way near idle shouldn't flip the state */
+@@ -301,14 +426,20 @@
+ 	struct power_supply_config cfg = {};
+ 	struct device *dev = &client->dev;
+ 	struct sm5705_fg *fg;
+-	int id, op, ret;
++	int id, op, raw, ret;
+ 
+ 	fg = devm_kzalloc(dev, sizeof(*fg), GFP_KERNEL);
+ 	if (!fg)
+ 		return -ENOMEM;
+ 	fg->client = client;
++	i2c_set_clientdata(client, fg);
+ 	fg->last_capacity = -1;
+ 	fg->last_status = -1;
++	fg->capacity_max = SM5705_CAPACITY_MAX;
++	fg->resync = true;
++	ret = devm_mutex_init(dev, &fg->lock);
++	if (ret)
++		return ret;
+ 
+ 	id = sm5705_fg_read(fg, SM5705_REG_DEVICE_ID);
+ 	if (id < 0)
+@@ -325,8 +456,14 @@
+ 	if (ret)
+ 		return ret;
+ 
++	ret = sm5705_fg_raw_soc(fg, &raw);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to read the state of charge\n");
++	sm5705_fg_update_capacity(fg, raw, true);
++
+ 	cfg.drv_data = fg;
+ 	cfg.fwnode = dev_fwnode(dev);
++	cfg.attr_grp = sm5705_fg_groups;
+ 	fg->psy = devm_power_supply_register(dev, &sm5705_fg_desc, &cfg);
+ 	if (IS_ERR(fg->psy))
+ 		return dev_err_probe(dev, PTR_ERR(fg->psy),
+@@ -342,6 +479,20 @@
+ 	return 0;
+ }
+ 
++/* After a sleep the gauge may be far from the shown value: show it as is */
++static int sm5705_fg_resume(struct device *dev)
++{
++	struct sm5705_fg *fg = dev_get_drvdata(dev);
++
++	mutex_lock(&fg->lock);
++	fg->resync = true;
++	mutex_unlock(&fg->lock);
++	mod_delayed_work(system_wq, &fg->work, 0);
++	return 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(sm5705_fg_pm_ops, NULL, sm5705_fg_resume);
++
+ static const struct of_device_id sm5705_fg_of_match[] = {
+ 	{ .compatible = "siliconmitus,sm5705-fuel-gauge" },
+ 	{ }
+@@ -352,6 +503,7 @@
+ 	.driver = {
+ 		.name = "sm5705-fuel-gauge",
+ 		.of_match_table = sm5705_fg_of_match,
++		.pm = pm_sleep_ptr(&sm5705_fg_pm_ops),
+ 	},
+ 	.probe = sm5705_fg_probe,
+ };
+-- 
+2.47.0

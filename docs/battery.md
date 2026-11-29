@@ -416,6 +416,35 @@ display stalls ("pp done time out"): the screen and splash are written in
 the background so the power key is never missed (it was, in the first
 test). Not tested with a screen yet.
 
+## The percentage at full: scaled like Samsung's (0240)
+
+With a replacement battery the gauge read 94% when the charger reported
+full, and Nura showed 94% for good. Samsung's driver doesn't show the
+gauge's own reading: with `capacity_calculation_type = <0x1f>`,
+`capacity_max = <1000>` and `capacity_max_margin = <300>` (stock device
+tree), the shown percentage is the reading scaled so that a full charge is
+100%:
+
+- while the charger reports full, the scale becomes the reading over the
+  shown capacity plus 1%, so the shown value climbs a percent per update to
+  100%; when charging stops after a full charge, the reading becomes 101%;
+- not from a reading below 70%, and a scale set from outside stays between
+  69.3% and 128.7%;
+- the shown value moves at most a percent per update and never up without
+  a charger, and is taken as is at boot and after a sleep.
+
+Samsung keeps the scale in `/efs/Battery/batt_capacity_max` (text, 0.1%
+of the gauge's range; `1000` on our T820, never rescaled). Kernel patch 0240
+adds the same as `capacity_max` in `/sys/class/power_supply/sm5705-battery/`,
+and `gts3-battery-scale` (device package) restores it at boot, in the
+charging screen too, and saves it at shutdown and every 30 minutes, in
+`/var/lib/gts3-battery/capacity_max`. The first time it takes Samsung's
+value, from EFS mounted read only; EFS is never written.
+
+Tested on the SM-T820 (2026-11-29): a scale of 940 shows a 28% reading as
+30%, the bounds hold (500 -> 693, 2000 -> 1287), and a saved 950 came back
+after a reboot. The full-charge scaling waits for a full charge.
+
 ## Fuel gauge registers
 
 All registers are 16 bit, read with an SMBus word read (low byte first).

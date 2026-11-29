@@ -1,0 +1,50 @@
+#!/bin/sh
+# Keep the battery percentage's scale across boots, as Samsung keeps it in
+# /efs/Battery/batt_capacity_max. At a full charge the fuel gauge driver
+# scales its reading so that full shows as 100% (capacity_max, 0.1% of the
+# gauge's own state of charge); this saves the scale and restores it.
+#
+#   gts3-battery-scale restore   at boot; the first time from Samsung's EFS
+#   gts3-battery-scale save      at shutdown and every 30 minutes
+set -eu
+
+ATTR=/sys/class/power_supply/sm5705-battery/capacity_max
+STATE=/var/lib/gts3-battery/capacity_max
+
+valid() { case "$1" in ''|*[!0-9]*) return 1;; esac; [ "$1" -ge 500 ] && [ "$1" -le 1500 ]; }
+
+# Samsung's value, read only (EFS is never written)
+from_efs() {
+	efs=/dev/disk/by-partlabel/efs
+	[ -b "$efs" ] || return 1
+	mnt=$(mktemp -d)
+	if mount -o ro,noload "$efs" "$mnt" 2>/dev/null; then
+		v=$(tr -dc 0-9 < "$mnt/Battery/batt_capacity_max" 2>/dev/null) || v=
+		umount "$mnt"
+	fi
+	rmdir "$mnt"
+	valid "${v:-}" && echo "$v"
+}
+
+# the gauge driver loads with the rest of the hardware
+for _ in $(seq 60); do [ -e "$ATTR" ] && break; sleep 0.5; done
+[ -e "$ATTR" ] || exit 0
+
+case "${1:-}" in
+restore)
+	v=$(cat "$STATE" 2>/dev/null) || v=
+	valid "$v" || v=$(from_efs) || exit 0
+	echo "$v" > "$ATTR"
+	echo "battery scale: $v"
+	;;
+save)
+	v=$(cat "$ATTR")
+	[ "$v" = "$(cat "$STATE" 2>/dev/null)" ] && exit 0
+	mkdir -p "${STATE%/*}"
+	echo "$v" > "$STATE.new" && mv "$STATE.new" "$STATE"
+	;;
+*)
+	echo "usage: $0 restore|save" >&2
+	exit 1
+	;;
+esac

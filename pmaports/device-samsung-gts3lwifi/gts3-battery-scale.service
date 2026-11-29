@@ -1,0 +1,12 @@
+[Unit]
+Description=Keep the battery percentage's scale across boots
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/gts3-battery-scale restore
+ExecStop=/usr/libexec/gts3-battery-scale save
+
+[Install]
+WantedBy=basic.target

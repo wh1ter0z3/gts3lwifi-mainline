@@ -1,0 +1,6 @@
+[Unit]
+Description=Save the battery percentage's scale
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/gts3-battery-scale save

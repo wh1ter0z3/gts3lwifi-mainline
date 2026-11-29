@@ -3,7 +3,7 @@ maintainer="psigod <psigod@example.com>"
 pkgname=device-samsung-gts3lwifi
 pkgdesc="Samsung Galaxy Tab S3 (SM-T820, SM-T825)"
 pkgver=1
-pkgrel=30
+pkgrel=31
 url="https://postmarketos.org"
 license="MIT"
 arch="aarch64"
@@ -69,6 +69,10 @@ source="
 	gts3-charger.service
 	gts3-charger.target
 	gts3-charger-generator
+	gts3-battery-scale
+	gts3-battery-scale.service
+	gts3-battery-scale-save.service
+	gts3-battery-scale-save.timer
 	"
 
 build() {
@@ -146,6 +150,22 @@ package() {
 		"$pkgdir"/usr/lib/systemd/system/gts3-charger.target
 	install -Dm755 "$srcdir"/gts3-charger-generator \
 		"$pkgdir"/usr/lib/systemd/system-generators/gts3-charger-generator
+
+	# The battery percentage's scale (docs/battery.md), kept across boots like
+	# Samsung's /efs/Battery/batt_capacity_max, which seeds it once
+	install -Dm755 "$srcdir"/gts3-battery-scale "$pkgdir"/usr/libexec/gts3-battery-scale
+	install -Dm644 "$srcdir"/gts3-battery-scale.service \
+		"$pkgdir"/usr/lib/systemd/system/gts3-battery-scale.service
+	install -Dm644 "$srcdir"/gts3-battery-scale-save.service \
+		"$pkgdir"/usr/lib/systemd/system/gts3-battery-scale-save.service
+	install -Dm644 "$srcdir"/gts3-battery-scale-save.timer \
+		"$pkgdir"/usr/lib/systemd/system/gts3-battery-scale-save.timer
+	mkdir -p "$pkgdir"/usr/lib/systemd/system/basic.target.wants \
+		"$pkgdir"/usr/lib/systemd/system/timers.target.wants
+	ln -s ../gts3-battery-scale.service \
+		"$pkgdir"/usr/lib/systemd/system/basic.target.wants/gts3-battery-scale.service
+	ln -s ../gts3-battery-scale-save.timer \
+		"$pkgdir"/usr/lib/systemd/system/timers.target.wants/gts3-battery-scale-save.timer
 
 	# Five-minute idle auto-suspend (suspend to RAM). etc/skel, so it reaches
 	# users created after this is installed.
@@ -286,4 +306,8 @@ c5bfb1a8fb9296aaf188edcfb991ebf1474518f0b1bc0d8ea3ca244ccec3300de5454f88ddc46ad6
 6408434d43637026c13882d3e4182417e1567440fa4237020fd6e69cd2b671685ffad4b977dd89026d276f088e9f8505abbfbbe12bf1a5c8c8fbea4cf6a2c5ad  gts3-charger.service
 1139517b4c1e592a20e0bae165a9afc5aefff374e60f115d9d42d435773d1881a22236d2016c56d54924b5d8141681e23bd92fabc3133fc91c96aefb82cf1dc9  gts3-charger.target
 f76b26e98d12d1517bca87725633a19c9b2e3bc892732525ab4da3b4b3f398ef7e4988e500fa9fb0f0b2d8f3e6fc5dc0f03a595ae18ac77474a4d69e992d5042  gts3-charger-generator
+a4950e6242583d8d8282f60b3f2c9f52b1de4ca1f3d13db074904d029da25e234881d502561cc3f9dfe359e8ffac7c8191b470fb09850294f52a63d3108f7c27  gts3-battery-scale
+df59d5f2616b1591356cb2424a219cfbe4c5f7d4a3c6a225a9a86f4eb730969ea05439c20abd33e14c21deb7d96c3af902ddec5d891da7e4c977e5dc4a476819  gts3-battery-scale.service
+e3e034456a0913f75d050803f030554d0b94889678c1216b98dfaa2af60225b9de1affe4f1c4baa8364163e35de5152672fed7f61d5527a31100b1c0c49d9c31  gts3-battery-scale-save.service
+fa1b545a1d5cb6aac0bef3c55c32d7c4c4c0b082d165e7a618c5d8ef3c5ff830c0224309a6edd887337138dc9a52bc07396c5358a0be60641d564609b217d3b7  gts3-battery-scale-save.timer
 "
