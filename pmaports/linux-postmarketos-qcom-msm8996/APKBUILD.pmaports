@@ -3,7 +3,7 @@ maintainer="Yassine Oudjana (Tooniis) <y.oudjana@protonmail.com>"
 _flavor="postmarketos-qcom-msm8996"
 pkgname=linux-$_flavor
 pkgver=7.3.1
-pkgrel=22
+pkgrel=23
 pkgdesc="Kernel close to mainline with extra patches for Qualcomm MSM8996 devices"
 arch="aarch64"
 _carch="arm64"
@@ -286,6 +286,7 @@ source="
 	0238-selinux-don-t-check-firmware-loads.patch
 	0239-power-supply-sm5705-fuel-gauge-report-draining-changes.patch
 	0240-power-supply-sm5705-fuel-gauge-scale-the-capacity-like-samsung.patch
+	0241-tty-serial-msm-Disable-the-interface-clock-on-shutdown.patch
 "
 builddir="$srcdir/linux-$pkgver"
 
@@ -577,4 +578,5 @@ f209ca349509263d9a192a18e04d900dfbf89655eeea0385aba1e06f967116f631a7aec78d64e017
 4504932a4a7f6f2cca57db5a020e44bc94a77f6f7d589b0b31d40ac117c6c95cdb3876b91ac610b70736f6b9c8e92bcd0ccf1fec2d477e1107184bc69f390484  0238-selinux-don-t-check-firmware-loads.patch
 0ec34141cb88154250d544e455c0bd97f118a6ac8827d1aa32aba23731ad76c50e2f143a091af00a5086fc2d35f020fce1e96005ecbb59e5b61d995695c4f0b7  0239-power-supply-sm5705-fuel-gauge-report-draining-changes.patch
 603c2abf7add6df2701af758ba826b13b5436638fcc15ad195bd09375721cd247e594577ff29cca28e98a0b179090aa2bcb310bec52d3b8211c176bd72c16bc8  0240-power-supply-sm5705-fuel-gauge-scale-the-capacity-like-samsung.patch
+e535acf20eb5c4c53432c98a53d6dc047e3e3cb4265e7f7edad3bf52110651756b06e26abf1bef74b47f910b1b774cad8f746ab772bb7f4824e9327ed2945c3e  0241-tty-serial-msm-Disable-the-interface-clock-on-shutdown.patch
 "

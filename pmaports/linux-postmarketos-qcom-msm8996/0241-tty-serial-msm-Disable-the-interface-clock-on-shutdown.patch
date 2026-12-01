@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: psigod <psigod@example.com>
+Date: Tue, 1 Dec 2026 11:00:00 +0530
+Subject: [PATCH] tty: serial: msm: Disable the interface clock on shutdown
+
+msm_startup() enables both the core and the interface clock through
+msm_init_clock(), but msm_shutdown() only disables the core clock. Each
+close and each system suspend (uart_suspend_port() shuts the port down,
+uart_resume_port() starts it up again) therefore leaves one more reference
+on the interface clock, which is usually the shared BLSP AHB clock.
+
+On a Galaxy Tab S3 (MSM8996) with Bluetooth on a UARTDM port, tracing the
+clk API across a suspend showed one disable of gcc_blsp1_ahb_clk by the
+port on the way down and two enables on the way up; the clock's enable
+count grew by one with every suspend.
+
+Disable the interface clock in msm_shutdown() as well.
+
+---
+diff --git a/drivers/tty/serial/msm_serial.c b/drivers/tty/serial/msm_serial.c
+--- a/drivers/tty/serial/msm_serial.c
++++ b/drivers/tty/serial/msm_serial.c
+@@ -1262,6 +1262,7 @@
+ 	if (msm_port->is_uartdm)
+ 		msm_release_dma(msm_port);
+ 
++	clk_disable_unprepare(msm_port->pclk);
+ 	clk_disable_unprepare(msm_port->clk);
+ 	dev_pm_opp_set_rate(port->dev, 0);
+ 
+-- 
+2.47.0
