@@ -1,5 +1,56 @@
 # Fingerprint sensor (Home key)
 
+## Fingerprint on Nura (2026-12-02)
+
+The Home key's sensor works on Nura like any fingerprint reader: enrol in
+Plasma's settings (Users → your account → Fingerprint authentication) or with
+`fprintd-enroll`, then unlock the lock screen with a finger. Tested on the
+SM-T820: enrolment, a match, the wrong finger rejected, `fprintd-verify`, and
+the lock screen's PAM stack (`kde-fingerprint`).
+
+How it works: the sensor belongs to TrustZone, and only Samsung's fingerprint
+HAL (an Android library) speaks to Samsung's fingerprint app there.
+
+```
+lock screen, sudo (pam_fprintd)     Plasma settings, fprintd-enroll
+                 \                    /
+                  fprintd (unchanged)
+                          |
+        libfprint + samsung_tz driver (pmaports/libfprint)
+                          |  /run/gts3-fpd.sock
+        gts3-fpd: Samsung's HAL and gatekeeper through libhybris
+                          |
+        /dev/qseecom (linux r25) -> TrustZone: dualfp, skeymast
+```
+
+- `gts3-fpd` (pmaports/gts3-fpd) runs the HAL in a process and mount namespace
+  of its own: the HAL's Android paths (`/data/vendor/biometrics`,
+  `/vendor/firmware_mnt/image`, `/system/build.prop`) exist only there, bound
+  from `/var/lib/gts3-fpd` and `/usr/lib/gts3-fpd` (the empty `/system`,
+  `/vendor` and `/data` in `/` are only their mount points). Enrolment needs
+  a token from TrustZone's gatekeeper; `gts3-fpd` gets one with a random
+  secret of its own (`fprintd` and polkit decide who may enrol).
+- `libfprint`'s `samsung_tz` driver is a match-on-chip driver: the templates
+  stay in TrustZone, `fprintd` keeps which finger id belongs to whom.
+- `gts3-libhybris` is libhybris on musl (Android's linker for Samsung's
+  libraries), in `/usr/lib/gts3-fpd/hybris`.
+- Two PAM files Alpine lacks (`fingerprint-auth`, `postlogin`, included by
+  Plasma's `kde-fingerprint`) come with `gts3-fpd`.
+
+Samsung's libraries (18, from the stock Android 9 system) are never shipped.
+The installer copies them from the stock system it replaces to the boot
+partition (`gts3/fingerprint/`, next to the Wi-Fi board data), and
+`gts3-fp-blobs.service` installs them on the first boot. On a tablet whose
+stock system is already gone, copy them from a Samsung firmware for your
+model (its system image, unpacked with `simg2img`):
+
+```
+sudo gts3-fp-blobs system.raw
+```
+
+If the sensor doesn't show up: `systemctl status gts3-fpd` (it starts only
+with the libraries in `/var/lib/gts3-fpd/android`) and `journalctl -u gts3-fpd`.
+
 ## Status (2026-12-01): enrolment and matching work on Android
 
 On Android-on-mainline (the SD-card test Android with the open vendor) a
@@ -20,8 +71,7 @@ engine clock/bus vote (tested, no change) and an SPI ownership handoff
 Still needed for a user-ready result: on Android, the HAL and its Samsung
 libraries packaged into a vendor build (they are blobs, so they stay out of
 this repo; the HAL also reads the TA version from
-`/vendor/firmware_mnt/image/dualfp.*`); on Nura, a Linux fingerprint service
-that speaks the HAL's protocol to the TA, which doesn't exist yet. Linux
+`/vendor/firmware_mnt/image/dualfp.*`). Nura has it (above). Linux
 driving the SPI bus itself (spi-gpio "bit banging") isn't possible on this
 tablet: TrustZone locks TLMM 25-28 as well as QUP6, and reading those pins
 resets it (unlike the Xiaomi Mi Note 2, another MSM8996, where only the QUP
