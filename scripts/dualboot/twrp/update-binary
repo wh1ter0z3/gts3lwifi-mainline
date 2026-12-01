@@ -73,6 +73,7 @@ RPATH=${PATH#"$GTS3_BB":}
 W=${WORK:-/tmp/gts3-install}
 G=$W/dev
 WB=$W/bdwlan30.bin
+FP=$W/fingerprint
 DIR=$(dirname "$ZIP")
 STAGE=${GTS3_STAGE:-all}
 # the stages after the layout keep its partitions attached, also on errors
@@ -571,6 +572,30 @@ wb_from_fs() {	# <dir>: the board data in a mounted file system
 	done
 	return 1
 }
+# Samsung's fingerprint HAL and the Android 9 libraries it needs (Nura runs
+# them through libhybris, gts3-fpd): from the same system partition, kept on
+# our boot partition next to the board data, gts3/fingerprint/. The list
+# matches pmaports/gts3-fpd/gts3-fp-blobs.
+FP_SYS="libbase.so libbinder.so libc++.so libc.so libcutils.so liblog.so libm.so libutils.so libvndksupport.so"
+FP_VEN="libbauthserver.so libbauthtzcommon.so libcrypto.so libegis_fp_normal_sensor_test.so
+	libgf_in_system_lib.so libqfp_sensortest.so libsynaFpSensorTestNwd.so"
+FP_HW="fingerprint.default.so gatekeeper.mdfpp.so"
+rm -rf "$FP"
+fp_from_fs() {	# <dir>: the libraries in a mounted file system
+	[ ! -d "$FP" ] || return 0
+	for r in "$1" "$1/system" "$1/gts3/fingerprint"; do
+		[ -f "$r/vendor/lib64/hw/fingerprint.default.so" ] || continue
+		[ -d "$r/system/lib64" ] && s=system/lib64 || s=lib64
+		mkdir -p "$FP.new/system/lib64" "$FP.new/vendor/lib64/hw" || return 1
+		for l in $FP_SYS; do cp "$r/$s/$l" "$FP.new/system/lib64/" || return 1; done
+		for l in $FP_VEN; do cp "$r/vendor/lib64/$l" "$FP.new/vendor/lib64/" || return 1; done
+		for l in $FP_HW; do cp "$r/vendor/lib64/hw/$l" "$FP.new/vendor/lib64/hw/" || return 1; done
+		mv "$FP.new" "$FP"
+		return 0
+	done
+	rm -rf "$FP.new"
+	return 1
+}
 wb_from() {	# <eMMC sector>: a file system there, or our layout's boot partition
 	[ -b "$DISK" ] || return 1
 	mkdir -p "$W/wb"
@@ -578,6 +603,7 @@ wb_from() {	# <eMMC sector>: a file system there, or our layout's boot partition
 	$LOSETUP -r -o $(($1 * 512)) "$l" "$DISK" || return 1
 	if mount -t ext4 -o ro,noload "$l" "$W/wb" 2> /dev/null || mount -t ext2 -o ro "$l" "$W/wb" 2> /dev/null; then
 		wb_from_fs "$W/wb"; r=$?
+		fp_from_fs "$W/wb" || :
 		umount "$W/wb"
 	elif gpt_at "$DISK" "$1"; then
 		# our layout: its gts3_boot (the first partition) through the hybrid MBR
@@ -586,7 +612,8 @@ wb_from() {	# <eMMC sector>: a file system there, or our layout's boot partition
 		$LOSETUP -d "$l"
 		[ $# = 2 ] || return 1
 		$LOSETUP -r -o $((($2 + $1) * 512)) "$l" "$DISK" || return 1
-		mount -t ext2 -o ro "$l" "$W/wb" 2> /dev/null && { wb_from_fs "$W/wb"; r=$?; umount "$W/wb"; } || r=1
+		mount -t ext2 -o ro "$l" "$W/wb" 2> /dev/null &&
+			{ wb_from_fs "$W/wb"; r=$?; fp_from_fs "$W/wb" || :; umount "$W/wb"; } || r=1
 	else
 		r=1
 	fi
@@ -597,6 +624,8 @@ set -- $(row system)
 [ $# = 3 ] && wb_from "$2" || { set -- $(row userdata); [ $# = 3 ] && wb_from "$2"; } || :
 [ -s "$WB" ] && ui "Wi-Fi board data: kept" ||
 	ui "No Wi-Fi board data found (Samsung's system was erased before): 5 GHz stays limited, see docs/wifi.md"
+[ -d "$FP" ] && ui "Fingerprint libraries: kept" ||
+	ui "No fingerprint libraries found (Samsung's system was erased before): see docs/fingerprint.md"
 
 ERASED=1
 SYS=$(row system)
@@ -695,6 +724,9 @@ mount -t ext2 "$G/gts3_boot" "$W/mnt" 2> /dev/null || mount -t ext4 "$G/gts3_boo
 [ -z "$ROOT" ] || unzip -p "$ZIP" nura-boot.tar | tar -x -C "$W/mnt" || die "Nura's boot files"
 if [ -s "$WB" ]; then
 	mkdir -p "$W/mnt/gts3/firmware" && cp "$WB" "$W/mnt/gts3/firmware/bdwlan30.bin" || die "the Wi-Fi board data"
+fi
+if [ -d "$FP" ]; then
+	mkdir -p "$W/mnt/gts3" && cp -r "$FP" "$W/mnt/gts3/fingerprint" || die "the fingerprint libraries"
 fi
 if [ -n "$GSI" ] || [ -n "$RDTB" ]; then
 	mkdir -p "$W/mnt/gts3/android"

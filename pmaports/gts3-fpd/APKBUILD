@@ -17,6 +17,7 @@ source="
 	bionic-stddef.h
 	bionic-stdint.h
 	gts3-fpd.service
+	gts3-fp-blobs.service
 	fprintd-gts3-fpd.conf
 	fingerprint-auth.pam
 	postlogin.pam
@@ -64,9 +65,14 @@ package() {
 	ln -s /lib/firmware/updates/qcom/msm8996/samsung/gts3/tz "$lib"/vendor/firmware_mnt/image
 	mkdir -p "$pkgdir"/system "$pkgdir"/vendor "$pkgdir"/data
 
-	install -Dm644 gts3-fpd.service "$pkgdir"/usr/lib/systemd/system/gts3-fpd.service
-	install -Dm644 fprintd-gts3-fpd.conf \
-		"$pkgdir"/usr/lib/systemd/system/fprintd.service.d/gts3-fpd.conf
+	local sd="$pkgdir"/usr/lib/systemd/system
+	install -Dm644 gts3-fpd.service "$sd"/gts3-fpd.service
+	install -Dm644 gts3-fp-blobs.service "$sd"/gts3-fp-blobs.service
+	# on by default; they start only once Samsung's libraries are there
+	mkdir -p "$sd"/multi-user.target.wants
+	ln -s ../gts3-fpd.service "$sd"/multi-user.target.wants/gts3-fpd.service
+	ln -s ../gts3-fp-blobs.service "$sd"/multi-user.target.wants/gts3-fp-blobs.service
+	install -Dm644 fprintd-gts3-fpd.conf "$sd"/fprintd.service.d/gts3-fpd.conf
 	install -Dm644 fingerprint-auth.pam "$pkgdir"/etc/pam.d/fingerprint-auth
 	install -Dm644 postlogin.pam "$pkgdir"/etc/pam.d/postlogin
 }
@@ -78,10 +84,11 @@ sha512sums="
 211fc185080e73f73f1f85ee8eebf5677c4934bfcc1ccc2fbd776079aaddce65d17c50500974a3bb5f5346b63a315c13e2f9479d1f1d1f7ed86b3c813154d1bb  bionic-compat.h
 3542331cc9c35f4dd543472c1ddc0e5ac12e71f0e9d26d9979a5d8df96cfc33d0eb0ddfe9489dd06ddbc39e79aee49b99d8387cf16814d2e430dc298af38692a  bionic-stddef.h
 3542331cc9c35f4dd543472c1ddc0e5ac12e71f0e9d26d9979a5d8df96cfc33d0eb0ddfe9489dd06ddbc39e79aee49b99d8387cf16814d2e430dc298af38692a  bionic-stdint.h
-b5a69de01cce47a65e908aa369c74f528f1bdbffce75559701cf7af33b0dc530bf027b3a9d4c87b0842b427811764babd7fcae872d25c03ede1698ae6da0bdc5  gts3-fpd.service
+6def7549eaaa67e7c518c8da6ddef7992156259e5a36067372c931075cd4822b8e72b4e322694d5be9ae7b48432d41472cab7ae119007d1f57b429aea65765e3  gts3-fpd.service
+364c05199a43459613442d7dc0ba56b8a258b0f1b5c8a4e8d6531ee8f52633790e51083ca14a06cfd18da204dc025979a7b674b4b9cbccd9b4224aac611eeeac  gts3-fp-blobs.service
 a3ba97f5197d361cc6ef7a6edc10371380d1fc6ea4412275353f5caf448fe49e8ca6bdeb92c0cc3a8aff9d9fa5823ca15f36bc7a1f2989d73f09d2a24b4dab4a  fprintd-gts3-fpd.conf
 92cbb7eccdf43450d2a909100f2e3ec56bb7f1b063a98271c9e01c4577fd001e716815776267059edacd0a572c303ab9497b5e868757f0f4df08e58b98f33e85  fingerprint-auth.pam
 7229128934fb7d171b62aa54ebda5fe4cf4db64af9c9929c56b8615b7e9cd919dc775e3048358077d48f4247c4a6764edb1dd4206522e4df33e2a47c6bf0b63a  postlogin.pam
 390a3cbfb0530832cb500a27e03d37853d203307bc866e1e4e2768f746a8aa2c21659f26ed5ae9a7c8bfd52b545358c2ba4d0e0cfaa9ac734fed82ca6af2bd64  build.prop
-f2ab05b7191bb34cf53933d2543a6ac822b0c18410eb9c9379d918c739bffa5e73c0e8ab4e78b36d91f866a672af8fdace172c240e46ae37d9f046928740b7cb  gts3-fp-blobs
+5cd5f85da54ce37089db2ece76155c5ecac52356820e6e46e20b6e075bcd43767729096ecd58ad504a482317457fcf91c17aa2cbee7bf3c5af07c4ca8b75b6d5  gts3-fp-blobs
 "

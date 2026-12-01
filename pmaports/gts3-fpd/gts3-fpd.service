@@ -5,6 +5,8 @@ Documentation=https://github.com/wh1ter0z3/gts3lwifi-mainline/blob/main/docs/fin
 ConditionPathExists=/var/lib/gts3-fpd/android/vendor/lib64/hw/fingerprint.default.so
 # the TrustZone apps, copied from the apnhlos partition
 After=gts3-firmware.service
+Wants=gts3-fp-blobs.service
+After=gts3-fp-blobs.service
 
 [Service]
 ExecStartPre=-/sbin/modprobe qcom_qseecom_dev

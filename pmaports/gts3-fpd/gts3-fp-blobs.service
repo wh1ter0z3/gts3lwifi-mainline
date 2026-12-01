@@ -1,0 +1,13 @@
+[Unit]
+Description=Fingerprint sensor: Samsung's libraries from the boot partition
+Documentation=https://github.com/wh1ter0z3/gts3lwifi-mainline/blob/main/docs/fingerprint.md
+# the installer saved them there from the stock system it replaced
+ConditionPathExists=/boot/gts3/fingerprint/vendor/lib64/hw/fingerprint.default.so
+ConditionPathExists=!/var/lib/gts3-fpd/android/vendor/lib64/hw/fingerprint.default.so
+RequiresMountsFor=/boot /var/lib
+Before=gts3-fpd.service
+
+[Service]
+Type=oneshot
+Environment=GTS3_FP_BLOBS_BOOT=1
+ExecStart=/usr/bin/gts3-fp-blobs /boot/gts3/fingerprint

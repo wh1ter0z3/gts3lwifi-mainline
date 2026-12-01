@@ -6,7 +6,10 @@
 #
 # <stock system> is the stock Android 9 system partition (SM-T820/T825
 # firmware): a block device, a raw ext4 image of it (sparse images: convert
-# with simg2img first), or a directory with its files (system/ or its root).
+# with simg2img first), or a directory with its files (system/ or its root),
+# or a copy of these libraries (system/lib64 and vendor/lib64 side by side):
+# the installer keeps one on the boot partition, /boot/gts3/fingerprint,
+# which gts3-fp-blobs.service installs on the first boot.
 set -eu
 
 DEST=/var/lib/gts3-fpd/android
@@ -40,8 +43,14 @@ else
 		die "can't mount $src"
 	root=$mnt
 fi
-# the partition's root, or a directory that holds system/
-[ -d "$root/lib64" ] || root=$root/system
+# the partition's root (lib64/, vendor/), a directory holding it (system/),
+# or a copy of the libraries (system/lib64/, vendor/lib64/)
+if [ -d "$root/system/lib64" ] && [ -d "$root/vendor/lib64" ]; then
+	sys=system/lib64
+else
+	[ -d "$root/lib64" ] || root=$root/system
+	sys=lib64
+fi
 [ -f "$root/vendor/lib64/hw/fingerprint.default.so" ] ||
 	die "no Samsung fingerprint HAL in $1 (vendor/lib64/hw/fingerprint.default.so)"
 
@@ -54,7 +63,7 @@ copy() {
 }
 rm -rf "$DEST.new"
 DEST=$DEST.new
-copy lib64 system/lib64 "$SYSTEM_LIBS"
+copy $sys system/lib64 "$SYSTEM_LIBS"
 copy vendor/lib64 vendor/lib64 "$VENDOR_LIBS"
 copy vendor/lib64/hw vendor/lib64/hw "$HW_LIBS"
 DEST=${DEST%.new}
@@ -62,7 +71,7 @@ rm -rf "$DEST"
 mv "$DEST.new" "$DEST"
 echo "Copied $(find "$DEST" -name '*.so' | wc -l) libraries to $DEST"
 
-if [ -d /run/systemd/system ]; then
-	systemctl enable gts3-fpd.service >/dev/null 2>&1 || true
+# (not from gts3-fp-blobs.service: gts3-fpd starts after it anyway)
+if [ -d /run/systemd/system ] && [ -z "${GTS3_FP_BLOBS_BOOT:-}" ]; then
 	systemctl restart gts3-fpd.service || true
 fi
