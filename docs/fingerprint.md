@@ -1,30 +1,37 @@
 # Fingerprint sensor (Home key)
 
-## Status (2026-12-01): HAL registers, TA loads, the TA can't read the sensor
+## Status (2026-12-01): enrolment and matching work on Android
 
-On Android-on-mainline the full fingerprint HAL (AIDL V4) registers with the
-framework, the `dualfp` TA loads (app id 6) via our open dma-heap
-`libQSEEComAPI`, and the sensor powers on through `/dev/esfp0`. The TA then
-fails to read the Egis ET510's ID over SPI (`can't check sensortype : 0`),
-and every fingerprint command returns **42**. The 12.5 MHz SPI clock (patch
-0220 on the `fp-spi-clock` branch) is correct and necessary but not
-sufficient.
+On Android-on-mainline (the SD-card test Android with the open vendor) a
+finger was enrolled with the Home key in Settings and then matched, with
+Samsung's own fingerprint HAL (AIDL V4) talking to the `dualfp` TA through our
+open dma-heap `libQSEEComAPI` and the kernel's `/dev/qseecom`.
 
-An earlier theory blamed a missing BLSP → TrustZone SPI ownership call. Reading
-Samsung's 3.18 source (2026-11-23) ruled it out: the downstream kernel makes
-no such call. In its secure build it only switches the sensor's power and
-reset and the QUP6 core and AHB clocks, which our driver does too. The cause
-is open: QUP6/BLSP1 state left by mainline, bus votes, rail timing, or
-something HAL-side. Linux driving the bus itself (spi-gpio "bit banging")
-isn't possible on this tablet: TrustZone locks TLMM 25-28 as well as QUP6, and
-reading those pins resets it (unlike the Xiaomi Mi Note 2, another MSM8996,
-where only the QUP was locked).
+The "42" that every fingerprint command returned until now was the kernel's
+fault: `dualfp` is a 64-bit TA and runs on the 64-bit common library
+`cmnlib64`, but our `/dev/qseecom` driver only ever loaded the 32-bit
+`cmnlib`. Samsung's kernel picks the library from the app's ELF class. With
+patch 0242 (linux r24) doing the same, the TA reads the sensor (its first
+commands, including the sensor EEPROM reads, return 0) and the log matches a
+working SM-T825 on LineageOS line for line. Not needed after all: a crypto
+engine clock/bus vote (tested, no change) and an SPI ownership handoff
+(Samsung's kernel makes none).
+
+Still needed for a user-ready result: on Android, the HAL and its Samsung
+libraries packaged into a vendor build (they are blobs, so they stay out of
+this repo; the HAL also reads the TA version from
+`/vendor/firmware_mnt/image/dualfp.*`); on Nura, a Linux fingerprint service
+that speaks the HAL's protocol to the TA, which doesn't exist yet. Linux
+driving the SPI bus itself (spi-gpio "bit banging") isn't possible on this
+tablet: TrustZone locks TLMM 25-28 as well as QUP6, and reading those pins
+resets it (unlike the Xiaomi Mi Note 2, another MSM8996, where only the QUP
+was locked).
 Full details in [trustzone.md](trustzone.md).
 
 On the `android` branch (kernel 7.3.1; the same work on 6.19.5 is on
 `qseecom-wip`) the mainline kernel:
 
-- loads TrustZone apps (`cmnlib`, then `dualfp`, `authhat`, keymaster) from
+- loads TrustZone apps (`cmnlib` or `cmnlib64` first, then `dualfp`, `authhat`, keymaster) from
   the tablet's own `apnhlos` files, forwards their listener requests to user
   space, and offers `/dev/qseecom` with the downstream ioctl ABI, buffers
   coming from a 44 MiB DMA-BUF heap;

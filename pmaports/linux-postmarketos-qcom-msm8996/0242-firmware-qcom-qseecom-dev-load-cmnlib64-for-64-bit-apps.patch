@@ -1,0 +1,84 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: psigod <psigod@example.com>
+Date: Tue, 1 Dec 2026 20:00:00 +0530
+Subject: [PATCH] firmware: qcom: qseecom-dev: Load cmnlib64 for 64-bit apps
+
+QSEE apps run on a common library that has to be loaded before them:
+cmnlib for 32-bit apps and cmnlib64 for 64-bit ones. Downstream qseecom
+picks the library from the app's ELF class (qseecom_load_app()); this
+driver always loaded the 32-bit cmnlib.
+
+64-bit apps then load and start, but fail their commands: on the Galaxy
+Tab S3 the fingerprint app (dualfp, ELFCLASS64) answered every command
+with 42, so Samsung's fingerprint HAL never got past its first command.
+With cmnlib64 loaded first, the app reads the sensor and enrolment and
+matching work.
+
+Read the class from the app image and load the matching library.
+
+---
+--- a/drivers/firmware/qcom/qcom_qseecom_dev.c
++++ b/drivers/firmware/qcom/qcom_qseecom_dev.c
+@@ -121,6 +121,7 @@
+ 	wait_queue_head_t resp_wq;
+ 	const char *fw_dir;
+ 	bool cmnlib_loaded;
++	bool cmnlib64_loaded;
+ };
+ 
+ static struct qseecom_dev *qdev;
+@@ -241,7 +242,8 @@
+ 	return ret;
+ }
+ 
+-static int qseecom_load_cmnlib(void)
++/* The common library an app runs on: cmnlib (32-bit apps) or cmnlib64 */
++static int qseecom_load_cmnlib(const char *name, bool *loaded)
+ {
+ 	void *buf;
+ 	dma_addr_t dma;
+@@ -249,16 +251,16 @@
+ 	size_t total;
+ 	int ret;
+ 
+-	if (qdev->cmnlib_loaded)
++	if (*loaded)
+ 		return 0;
+-	ret = qseecom_load_image("cmnlib", &buf, &dma, &mdt_len, &img_len, &total);
++	ret = qseecom_load_image(name, &buf, &dma, &mdt_len, &img_len, &total);
+ 	if (ret)
+ 		return ret;
+ 	ret = qcom_scm_qseecom_load_services_image(dma, mdt_len, img_len);
+ 	dma_free_coherent(qdev->dev, total, buf, dma);
+ 	if (!ret)
+-		qdev->cmnlib_loaded = true;
+-	dev_info(qdev->dev, "cmnlib: %d\n", ret);
++		*loaded = true;
++	dev_info(qdev->dev, "%s: %d\n", name, ret);
+ 	return ret;
+ }
+ 
+@@ -280,14 +282,20 @@
+ 	ret = qcom_scm_qseecom_app_get_id(name, app_id);
+ 	if (!ret)
+ 		return 0;
+-	ret = qseecom_load_cmnlib();
+-	if (ret)
+-		return ret;
+ 	ret = qseecom_load_image(name, &buf, &dma, &mdt_len, &img_len, &total);
+ 	if (ret) {
+ 		dev_err(qdev->dev, "%s: no image (%d)\n", name, ret);
+ 		return ret;
+ 	}
++	/* as downstream: 64-bit apps need cmnlib64, 32-bit ones cmnlib */
++	if (((struct elf32_hdr *)buf)->e_ident[EI_CLASS] == ELFCLASS64)
++		ret = qseecom_load_cmnlib("cmnlib64", &qdev->cmnlib64_loaded);
++	else
++		ret = qseecom_load_cmnlib("cmnlib", &qdev->cmnlib_loaded);
++	if (ret) {
++		dma_free_coherent(qdev->dev, total, buf, dma);
++		return ret;
++	}
+ 	ret = qcom_scm_qseecom_app_start(dma, mdt_len, img_len, app_id);
+ 	dma_free_coherent(qdev->dev, total, buf, dma);
+ 	dev_info(qdev->dev, "%s: start %d, app id %u\n", name, ret, *app_id);
