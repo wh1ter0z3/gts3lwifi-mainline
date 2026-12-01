@@ -9,10 +9,12 @@ Wants=gts3-fp-blobs.service
 After=gts3-fp-blobs.service
 
 [Service]
+Type=notify
 ExecStartPre=-/sbin/modprobe qcom_qseecom_dev
 ExecStart=/usr/libexec/gts3-fpd
-# fprintd may have started without the sensor
-ExecStartPost=-/bin/systemctl try-restart fprintd.service
+# fprintd may have started without the sensor (--no-block: its drop-in
+# orders it after us, so waiting here would deadlock)
+ExecStartPost=-/bin/systemctl --no-block try-restart fprintd.service
 ExecStopPost=-/bin/rm -f /run/gts3-fpd.env
 Environment=LD_LIBRARY_PATH=/usr/lib/gts3-fpd/hybris/lib
 Environment=HYBRIS_LD_LIBRARY_PATH=/usr/lib/gts3-fpd/android/lib64:/var/lib/gts3-fpd/android/system/lib64:/var/lib/gts3-fpd/android/vendor/lib64:/var/lib/gts3-fpd/android/vendor/lib64/hw

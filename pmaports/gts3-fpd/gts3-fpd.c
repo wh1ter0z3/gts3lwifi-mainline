@@ -22,12 +22,14 @@
  * isn't valid: the callback only copies the message into a pipe with a raw
  * system call, and everything else happens on the main thread.
  */
+#define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -377,6 +379,28 @@ static void handle_cmd(char *line)
 
 /* ---- setup ---- */
 
+/* systemd's sd_notify("READY=1"), without libsystemd (Type=notify) */
+static void notify_ready(void)
+{
+	const char *path = getenv("NOTIFY_SOCKET");
+	struct sockaddr_un sa = { .sun_family = AF_UNIX };
+	socklen_t len;
+	int fd;
+
+	if (!path || (path[0] != '/' && path[0] != '@') ||
+	    strlen(path) >= sizeof(sa.sun_path))
+		return;
+	strcpy(sa.sun_path, path);
+	if (path[0] == '@')
+		sa.sun_path[0] = 0;	/* abstract */
+	len = offsetof(struct sockaddr_un, sun_path) + strlen(path);
+	fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	if (fd < 0)
+		return;
+	sendto(fd, "READY=1", 7, MSG_NOSIGNAL, (struct sockaddr *)&sa, len);
+	close(fd);
+}
+
 static void *hal_module(const char *lib, const char *id, hw_device_t **dev)
 {
 	void *h = a_dlopen(lib, 2 /* RTLD_NOW */);
@@ -448,6 +472,7 @@ int main(void)
 		}
 	}
 	logm(LOG_INFO, "ready on %s", SOCK_PATH);
+	notify_ready();
 
 	for (;;) {
 		struct pollfd p[3] = {
