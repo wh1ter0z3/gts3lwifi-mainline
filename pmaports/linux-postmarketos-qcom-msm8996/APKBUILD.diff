@@ -9,7 +9,7 @@ index 601fa9f44e..c3fab3909a 100644
 -pkgver=6.19.5
 -pkgrel=0
 +pkgver=7.3.1
-+pkgrel=24
++pkgrel=25
  pkgdesc="Kernel close to mainline with extra patches for Qualcomm MSM8996 devices"
  arch="aarch64"
  _carch="arm64"
@@ -18,7 +18,7 @@ index 601fa9f44e..c3fab3909a 100644
  license="GPL-2.0-only"
  options="!strip !check !tracedeps
  	pmb:cross-native
-@@ -28,16 +28,277 @@ makedepends="
+@@ -28,16 +28,278 @@ makedepends="
  "
  
  # Source
@@ -284,6 +284,7 @@ index 601fa9f44e..c3fab3909a 100644
 +	0240-power-supply-sm5705-fuel-gauge-scale-the-capacity-like-samsung.patch
 +	0241-tty-serial-msm-Disable-the-interface-clock-on-shutdown.patch
 +	0242-firmware-qcom-qseecom-dev-load-cmnlib64-for-64-bit-apps.patch
++	0243-firmware-qcom-qseecom-dev-commands-with-DMA-BUF-addresses.patch
  "
 -builddir="$srcdir/linux-$_tag"
 +builddir="$srcdir/linux-$pkgver"
@@ -299,7 +300,7 @@ index 601fa9f44e..c3fab3909a 100644
  }
  
  build() {
-@@ -61,6 +322,263 @@ package() {
+@@ -61,6 +323,264 @@ package() {
  		INSTALL_DTBS_PATH="$pkgdir"/boot/dtbs
  }
  sha512sums="
@@ -564,4 +565,5 @@ index 601fa9f44e..c3fab3909a 100644
 +603c2abf7add6df2701af758ba826b13b5436638fcc15ad195bd09375721cd247e594577ff29cca28e98a0b179090aa2bcb310bec52d3b8211c176bd72c16bc8  0240-power-supply-sm5705-fuel-gauge-scale-the-capacity-like-samsung.patch
 +e535acf20eb5c4c53432c98a53d6dc047e3e3cb4265e7f7edad3bf52110651756b06e26abf1bef74b47f910b1b774cad8f746ab772bb7f4824e9327ed2945c3e  0241-tty-serial-msm-Disable-the-interface-clock-on-shutdown.patch
 +005bde3374bc5b6ed46a962c6d66a0f747a8b23dd30c7c382f52dbfbf5285a421b880a6d12f01b1b7aff5bbd30a37703a18e465b991ce9b9439f9a49ddeef915  0242-firmware-qcom-qseecom-dev-load-cmnlib64-for-64-bit-apps.patch
++375f6458565a0d0c6268559c05ff1a061403d899a4c07b346c7418e82e6ffcea87452a8453cb054cf86bdbc7bdd6373c5132120f9d3173a1d5918e262eeb5eaf  0243-firmware-qcom-qseecom-dev-commands-with-DMA-BUF-addresses.patch
  "

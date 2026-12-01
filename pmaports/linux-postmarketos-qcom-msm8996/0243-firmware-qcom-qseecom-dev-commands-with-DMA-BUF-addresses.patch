@@ -1,0 +1,202 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: psigod <psigod@example.com>
+Date: Tue, 1 Dec 2026 21:00:00 +0530
+Subject: [PATCH] firmware: qcom: qseecom-dev: Commands with DMA-BUF addresses
+
+Some QSEE app commands carry the physical address of a buffer outside the
+client's shared buffer. Downstream's QSEECOM_IOCTL_SEND_MODFD_CMD_REQ (and
+its _64 variant) takes up to four ION fds with an offset each, and the
+kernel writes each buffer's address into the command at that offset
+before sending it. Widevine's OEMCrypto uses it for every decrypt: the
+encrypted sample goes into a 4 MiB buffer whose address the app gets
+this way.
+
+Add both requests with the downstream numbers, in this driver's layout
+(64-bit pointers, as the other requests): DMA-BUF fds instead of ION
+ones, mapped for the device while the app runs, and only physically
+contiguous ones, as the qseecom heap gives; 32-bit addresses must be
+below 4 GiB, as downstream checks.
+
+Tested on the Galaxy Tab S3 with Samsung's Widevine L1 stack on Android:
+the app decrypts protected test video (L1 license from Google's test
+server), and the decoded frames are correct.
+
+---
+--- a/drivers/firmware/qcom/qcom_qseecom_dev.c
++++ b/drivers/firmware/qcom/qcom_qseecom_dev.c
+@@ -24,6 +24,7 @@
+ #include <linux/of_platform.h>
+ #include <linux/platform_device.h>
+ #include <linux/sched/signal.h>
++#include <linux/sizes.h>
+ #include <linux/slab.h>
+ #include <linux/uaccess.h>
+ #include <linux/wait.h>
+@@ -45,6 +46,22 @@
+ 	u32 resp_len;
+ };
+ 
++#define QSEECOM_MAX_FD	4
++
++/* a DMA-BUF whose physical address goes into the command at the offset */
++struct qseecom_ion_fd_info {
++	s32 fd;
++	u32 cmd_buf_offset;
++};
++
++struct qseecom_send_modfd_cmd_req {
++	u64 cmd_req_buf;
++	u32 cmd_req_len;
++	u64 resp_buf;
++	u32 resp_len;
++	struct qseecom_ion_fd_info ifd_data[QSEECOM_MAX_FD];
++};
++
+ struct qseecom_load_img_req {
+ 	u32 mdt_len;
+ 	u32 img_len;
+@@ -73,6 +90,8 @@
+ #define QSEECOM_IOCTL_REGISTER_LISTENER_REQ	_IOWR(QSEECOM_IOC_MAGIC, 1, struct qseecom_register_listener_req)
+ #define QSEECOM_IOCTL_UNREGISTER_LISTENER_REQ	_IO(QSEECOM_IOC_MAGIC, 2)
+ #define QSEECOM_IOCTL_SEND_CMD_REQ		_IOWR(QSEECOM_IOC_MAGIC, 3, struct qseecom_send_cmd_req)
++#define QSEECOM_IOCTL_SEND_MODFD_CMD_REQ	_IOWR(QSEECOM_IOC_MAGIC, 4, struct qseecom_send_modfd_cmd_req)
++#define QSEECOM_IOCTL_SEND_MODFD_CMD_64_REQ	_IOWR(QSEECOM_IOC_MAGIC, 35, struct qseecom_send_modfd_cmd_req)
+ #define QSEECOM_IOCTL_RECEIVE_REQ		_IO(QSEECOM_IOC_MAGIC, 5)
+ #define QSEECOM_IOCTL_SEND_RESP_REQ		_IO(QSEECOM_IOC_MAGIC, 6)
+ #define QSEECOM_IOCTL_LOAD_APP_REQ		_IOWR(QSEECOM_IOC_MAGIC, 7, struct qseecom_load_img_req)
+@@ -406,15 +425,14 @@
+ 	return -EEXIST;		/* downstream: -EEXIST = loaded, app_id filled */
+ }
+ 
+-static long qseecom_ioctl_send_cmd(struct qseecom_client *c, void __user *arg)
++static long qseecom_send(struct qseecom_client *c,
++			 const struct qseecom_send_cmd_req *r)
+ {
+-	struct qseecom_send_cmd_req req;
++	struct qseecom_send_cmd_req req = *r;
+ 	struct qcom_scm_qseecom_resp res = {};
+ 	phys_addr_t preq, prsp;
+ 	int ret;
+ 
+-	if (copy_from_user(&req, arg, sizeof(req)))
+-		return -EFAULT;
+ 	if (!c->app_id)
+ 		return -EINVAL;
+ 	if (qseecom_sb_phys(&c->sb, req.cmd_req_buf, req.cmd_req_len, &preq) ||
+@@ -435,6 +453,105 @@
+ 	return 0;
+ }
+ 
++static long qseecom_ioctl_send_cmd(struct qseecom_client *c, void __user *arg)
++{
++	struct qseecom_send_cmd_req req;
++
++	if (copy_from_user(&req, arg, sizeof(req)))
++		return -EFAULT;
++	return qseecom_send(c, &req);
++}
++
++/*
++ * A command that carries the physical addresses of up to four DMA-BUFs (on
++ * downstream: ION buffers), e.g. Widevine's decrypt buffers: write each
++ * buffer's address into the command at its offset (32-bit, or 64-bit for
++ * the _64 request), keep the buffers mapped for the device while the app
++ * runs. Only physically contiguous buffers, as from the qseecom heap.
++ */
++static long qseecom_ioctl_send_modfd_cmd(struct qseecom_client *c,
++					 void __user *arg, bool addr64)
++{
++	struct qseecom_send_modfd_cmd_req req;
++	struct qseecom_send_cmd_req cmd;
++	struct {
++		struct dma_buf *buf;
++		struct dma_buf_attachment *att;
++		struct sg_table *sgt;
++	} m[QSEECOM_MAX_FD] = {};
++	unsigned int w = addr64 ? 8 : 4;
++	long ret = 0;
++	int i;
++
++	if (copy_from_user(&req, arg, sizeof(req)))
++		return -EFAULT;
++	for (i = 0; i < QSEECOM_MAX_FD; i++) {
++		struct qseecom_ion_fd_info *f = &req.ifd_data[i];
++		dma_addr_t addr;
++
++		if (f->fd <= 0)
++			continue;
++		if (f->cmd_buf_offset > req.cmd_req_len ||
++		    req.cmd_req_len - f->cmd_buf_offset < w) {
++			ret = -EINVAL;
++			goto out;
++		}
++		m[i].buf = dma_buf_get(f->fd);
++		if (IS_ERR(m[i].buf)) {
++			ret = PTR_ERR(m[i].buf);
++			m[i].buf = NULL;
++			goto out;
++		}
++		m[i].att = dma_buf_attach(m[i].buf, qdev->dev);
++		if (IS_ERR(m[i].att)) {
++			ret = PTR_ERR(m[i].att);
++			m[i].att = NULL;
++			goto out;
++		}
++		m[i].sgt = dma_buf_map_attachment_unlocked(m[i].att,
++							   DMA_BIDIRECTIONAL);
++		if (IS_ERR(m[i].sgt)) {
++			ret = PTR_ERR(m[i].sgt);
++			m[i].sgt = NULL;
++			goto out;
++		}
++		if (m[i].sgt->nents != 1) {
++			dev_err(qdev->dev, "fd %d: %u pieces, not contiguous\n",
++				f->fd, m[i].sgt->nents);
++			ret = -EINVAL;
++			goto out;
++		}
++		addr = sg_dma_address(m[i].sgt->sgl);
++		if (!addr64 && addr + sg_dma_len(m[i].sgt->sgl) > SZ_4G) {
++			ret = -EINVAL;
++			goto out;
++		}
++		/* little endian: the low 4 bytes for a 32-bit field */
++		if (copy_to_user(u64_to_user_ptr(req.cmd_req_buf +
++						 f->cmd_buf_offset),
++				 &(u64){ addr }, w)) {
++			ret = -EFAULT;
++			goto out;
++		}
++	}
++	cmd.cmd_req_buf = req.cmd_req_buf;
++	cmd.cmd_req_len = req.cmd_req_len;
++	cmd.resp_buf = req.resp_buf;
++	cmd.resp_len = req.resp_len;
++	ret = qseecom_send(c, &cmd);
++out:
++	for (i = 0; i < QSEECOM_MAX_FD; i++) {
++		if (m[i].sgt)
++			dma_buf_unmap_attachment_unlocked(m[i].att, m[i].sgt,
++							  DMA_BIDIRECTIONAL);
++		if (m[i].att)
++			dma_buf_detach(m[i].buf, m[i].att);
++		if (m[i].buf)
++			dma_buf_put(m[i].buf);
++	}
++	return ret;
++}
++
+ static long qseecom_ioctl_register_listener(struct qseecom_client *c,
+ 					    void __user *arg)
+ {
+@@ -542,6 +659,10 @@
+ 		return qseecom_ioctl_query(uarg);
+ 	case QSEECOM_IOCTL_SEND_CMD_REQ:
+ 		return qseecom_ioctl_send_cmd(c, uarg);
++	case QSEECOM_IOCTL_SEND_MODFD_CMD_REQ:
++		return qseecom_ioctl_send_modfd_cmd(c, uarg, false);
++	case QSEECOM_IOCTL_SEND_MODFD_CMD_64_REQ:
++		return qseecom_ioctl_send_modfd_cmd(c, uarg, true);
+ 	case QSEECOM_IOCTL_REGISTER_LISTENER_REQ:
+ 		return qseecom_ioctl_register_listener(c, uarg);
+ 	case QSEECOM_IOCTL_UNREGISTER_LISTENER_REQ:

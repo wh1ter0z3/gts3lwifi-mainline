@@ -1,10 +1,10 @@
 # Widevine DRM
 
-## Status (2026-11-20)
+## Status (2026-12-01)
 
 | Level | Where | State |
 |---|---|---|
-| L1 (hardware) | stock Android, LineageOS 24 (even with an unlocked bootloader / tripped Knox) | TA loads + operates on mainline (below); full integration parked |
+| L1 (hardware) | stock Android, LineageOS 24 (even with an unlocked bootloader / tripped Knox) | works on mainline in a test setup (below): provisioned, L1 license, SD test video decrypted and decoded; not packaged; HD needs the secure video path |
 | L3 (software) | Waydroid (Android 13) | works: Bitmovin's Widevine demo plays in Android's browser |
 | L3 (software) | Flatpak Firefox on pmOS | works: Bitmovin's Widevine demo plays |
 
@@ -12,23 +12,41 @@
 files from Google's own servers, under Google's licence, for use on your own
 tablet. The same rule as for Samsung's firmware: never commit or mirror them.
 
-## L1 on mainline (2026-11-20)
+## L1 on mainline (2026-12-01)
 
-The earlier verdict that mainline cannot load QSEECOM apps is **obsolete**.
-Our open dma-heap `libQSEEComAPI` loads the Widevine TA (`app id 6`) and
-executes real commands (getTzVersion → ver 2.4, get_capabilities → 1) on
-mainline kernel 7.3.1. A 32-bit Widevine HIDL service
-(`drm@1.1-service.widevine`) starts and reaches `joinThreadPool` with no
-crash. L1 *reporting* (license / security level) is likely reachable. HD
-*playback* additionally needs the secure video path (secure heaps, Venus
-secure mode, secure display) which mainline msm8996 currently lacks. The
-per-device keybox in RPMB/SFS survives an unlocked bootloader on this device
-(confirmed by L1 working on LineageOS 24 unlocked). Full details in
-[trustzone.md](trustzone.md).
+On the SM-T820 with kernel r25, Android on the SD card (our open vendor) and
+Samsung's own 32-bit Widevine service (`drm@1.1-service.widevine`, from the
+tablet's stock system) running by hand:
 
-This work is **parked** in favour of deep sleep and usability. The
-remaining integration steps (boot sequencing, SELinux, vendor linker
-namespace) are known and documented.
+- MediaDrm reports **L1** (system ID 7176, max HDCP 2.2, OEMCrypto API 14);
+- the device provisioned itself with Google's provisioning server;
+- Google's Widevine test license server issued an L1 license
+  (`PlayAllowed`);
+- encrypted test video (Tears of Steel, 480p) went through MediaCrypto into
+  the Venus hardware decoder: every encrypted sample decrypted, and the
+  frames are correct.
+
+What it took, besides the stack itself:
+
+- kernel 0242: the Widevine TA is 64-bit and runs on `cmnlib64`, which the
+  driver didn't load (the same fix made the fingerprint work);
+- kernel 0243: commands that carry a buffer's physical address
+  (`SEND_MODFD_CMD`), which every decrypt uses;
+- in the open `libQSEEComAPI`: a 32-bit build with the fixed structures,
+  copying command buffers that lie outside the shared buffer into it, and
+  the fd-carrying sends;
+- an open replacement for Qualcomm's `libcpion` (ION buffers), on the
+  qseecom DMA-BUF heap;
+- the keybox: the TA reads it from `/efs/widevine` through the listener
+  daemon, so EFS has to be mounted there (read-only is enough).
+
+Not done: the test video's key allows decrypting into normal memory; HD
+content on real services needs the secure video path (protected buffers,
+Venus secure mode, secure display) that mainline msm8996 doesn't have. On
+Nura, Linux browsers only support Google's software CDM (L3, below); L1
+there could only serve Android apps in Waydroid. The per-device keybox
+survives an unlocked bootloader (L1 works on LineageOS 24 unlocked too).
+Full details in [trustzone.md](trustzone.md).
 
 ## L3 in Waydroid (Android 13, arm64)
 
