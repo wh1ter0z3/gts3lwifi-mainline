@@ -3,7 +3,7 @@ maintainer="psigod <psigod@example.com>"
 pkgname=device-samsung-gts3lwifi
 pkgdesc="Samsung Galaxy Tab S3 (SM-T820, SM-T825)"
 pkgver=1
-pkgrel=31
+pkgrel=32
 url="https://postmarketos.org"
 license="MIT"
 arch="aarch64"
@@ -73,6 +73,8 @@ source="
 	gts3-battery-scale.service
 	gts3-battery-scale-save.service
 	gts3-battery-scale-save.timer
+	gts3-recovery-done
+	gts3-recovery-done.service
 	"
 
 build() {
@@ -166,6 +168,15 @@ package() {
 		"$pkgdir"/usr/lib/systemd/system/basic.target.wants/gts3-battery-scale.service
 	ln -s ../gts3-battery-scale-save.timer \
 		"$pkgdir"/usr/lib/systemd/system/timers.target.wants/gts3-battery-scale-save.timer
+
+	# With LineageOS on the layout, clear its restart-to-recovery request in
+	# misc once it has brought us here, as a recovery would (issue #32)
+	install -Dm755 "$srcdir"/gts3-recovery-done "$pkgdir"/usr/libexec/gts3-recovery-done
+	install -Dm644 "$srcdir"/gts3-recovery-done.service \
+		"$pkgdir"/usr/lib/systemd/system/gts3-recovery-done.service
+	mkdir -p "$pkgdir"/usr/lib/systemd/system/sysinit.target.wants
+	ln -s ../gts3-recovery-done.service \
+		"$pkgdir"/usr/lib/systemd/system/sysinit.target.wants/gts3-recovery-done.service
 
 	# Five-minute idle auto-suspend (suspend to RAM). etc/skel, so it reaches
 	# users created after this is installed.
@@ -310,4 +321,6 @@ a4950e6242583d8d8282f60b3f2c9f52b1de4ca1f3d13db074904d029da25e234881d502561cc3f9
 df59d5f2616b1591356cb2424a219cfbe4c5f7d4a3c6a225a9a86f4eb730969ea05439c20abd33e14c21deb7d96c3af902ddec5d891da7e4c977e5dc4a476819  gts3-battery-scale.service
 e3e034456a0913f75d050803f030554d0b94889678c1216b98dfaa2af60225b9de1affe4f1c4baa8364163e35de5152672fed7f61d5527a31100b1c0c49d9c31  gts3-battery-scale-save.service
 fa1b545a1d5cb6aac0bef3c55c32d7c4c4c0b082d165e7a618c5d8ef3c5ff830c0224309a6edd887337138dc9a52bc07396c5358a0be60641d564609b217d3b7  gts3-battery-scale-save.timer
+b109c28311a92b632b30cad47295a400def3f1d6a14fdecad83d7a6e764dc0ef70effa8cdc4e50d33af10940931a06d68531c19665a59ead9c793a9563481066  gts3-recovery-done
+5c1fb1b12e90ac14871471fb496d7b07aa7dccc733910a1a5970496152da89f39636796eb2f394864ac9f9489ba8018baf9489be5287015a9e969dd601e6eb9c  gts3-recovery-done.service
 "

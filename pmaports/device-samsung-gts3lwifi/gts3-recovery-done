@@ -1,0 +1,28 @@
+#!/bin/sh
+# Clear Android's "boot-recovery" request once it has brought us here.
+#
+# With LineageOS on the layout (setup option 5) lk2nd lives in the recovery
+# partition. LineageOS's Restart -> Recovery writes boot-recovery into the
+# bootloader message at the start of misc; S-Boot then starts the recovery
+# partition, and lk2nd boots Nura. A recovery clears that command when it
+# starts; Nura has to do the same, or S-Boot keeps taking the recovery path
+# and LineageOS can't be reached again (issue #32).
+#
+# Only a plain request is cleared. With recovery arguments (an update for
+# OrangeFox to install) it stays, for OrangeFox.
+set -eu
+
+MISC=/dev/disk/by-partlabel/misc
+[ -b "$MISC" ] || exit 0
+
+# struct bootloader_message: command[32], status[32], recovery[768]
+cmd=$(dd if="$MISC" bs=32 count=1 2>/dev/null | tr -d '\0')
+[ "$cmd" = boot-recovery ] || exit 0
+
+if [ "$(dd if="$MISC" bs=64 skip=1 count=12 2>/dev/null | tr -d '\0' | wc -c)" -ne 0 ]; then
+	echo "misc: boot-recovery with recovery arguments, left for the recovery"
+	exit 0
+fi
+
+dd if=/dev/zero of="$MISC" bs=32 count=1 conv=notrunc,fsync 2>/dev/null
+echo "misc: cleared the boot-recovery request"

@@ -118,6 +118,13 @@ and pick `nura` or `orangefox` for this one start.
 | OrangeFox | LineageOS | Reboot, System |
 | OrangeFox | Nura | Reboot, Recovery |
 
+LineageOS's restart to recovery leaves a `boot-recovery` request in the
+`misc` partition, and S-Boot follows it on every start until something
+clears it. A recovery does that when it starts; Nura does it too since
+device package r32, so `sudo reboot` in Nura goes back to LineageOS. On an
+older Nura, clear it once by hand (issue #32):
+`sudo dd if=/dev/zero of=/dev/disk/by-partlabel/misc bs=32 count=1 conv=notrunc,fsync`
+
 `sudo gts3-boot <entry>` in Nura sets which entry lk2nd starts by itself
 (`sudo gts3-boot` lists them), so `sudo gts3-boot nura` keeps Nura the one
 the recovery path comes up in. Its `reboot` argument is for our Android dual

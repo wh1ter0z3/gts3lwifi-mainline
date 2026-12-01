@@ -1,0 +1,13 @@
+[Unit]
+Description=Clear a restart-to-recovery request in misc (LineageOS layout)
+DefaultDependencies=no
+After=systemd-udev-trigger.service local-fs.target
+Before=sysinit.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/gts3-recovery-done
+
+[Install]
+WantedBy=sysinit.target
