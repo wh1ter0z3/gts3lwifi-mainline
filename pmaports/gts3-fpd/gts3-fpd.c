@@ -139,6 +139,17 @@ enum op { OP_NONE, OP_ENROLL, OP_IDENTIFY, OP_LIST };
 static enum op op = OP_NONE;
 static uint32_t list[64];
 static unsigned int nlist;
+static int enroll_open;	/* pre_enroll'd, post_enroll still due */
+
+/* As Android does: post_enroll once the enrolment has ended (completed,
+ * or ended by an error such as "canceled"), never during one */
+static void end_enroll(void)
+{
+	if (enroll_open) {
+		fp->post_enroll(fp);
+		enroll_open = 0;
+	}
+}
 
 static void logm(int prio, const char *fmt, ...)
 {
@@ -278,7 +289,7 @@ static void handle_msg(const fp_msg_t *m)
 		reply("ENROLL %u %u", m->data.enroll.finger.fid,
 		      m->data.enroll.remaining);
 		if (!m->data.enroll.remaining) {
-			fp->post_enroll(fp);
+			end_enroll();
 			op = OP_NONE;
 		}
 		break;
@@ -313,12 +324,11 @@ static void handle_msg(const fp_msg_t *m)
 		reply("DELETED %u", m->data.removed.finger.fid);
 		break;
 	case FP_ERROR:
+		end_enroll();
 		/* 5 = canceled: ours, after a result or on request */
 		if (m->data.error == 5 && op == OP_NONE)
 			break;
 		reply("ERROR %d", m->data.error);
-		if (op == OP_ENROLL)
-			fp->post_enroll(fp);
 		op = OP_NONE;
 		break;
 	}
@@ -333,17 +343,19 @@ static void handle_cmd(char *line)
 
 	line[strcspn(line, "\r\n")] = 0;
 	if (!strcmp(line, "CANCEL")) {
-		if (op == OP_ENROLL)
-			fp->post_enroll(fp);
 		op = OP_NONE;
 		fp->cancel(fp);
 		reply("OK");
 	} else if (op != OP_NONE) {
 		reply("ERROR busy");
 	} else if (!strcmp(line, "ENROLL")) {
-		uint64_t challenge = fp->pre_enroll(fp);
+		uint64_t challenge;
 
+		end_enroll();	/* an earlier one the HAL never confirmed ended */
+		challenge = fp->pre_enroll(fp);
+		enroll_open = 1;
 		if (gk_token(challenge, hat)) {
+			end_enroll();
 			reply("ERROR token");
 			return;
 		}
@@ -351,6 +363,7 @@ static void handle_cmd(char *line)
 		ret = fp->enroll(fp, hat, 0, ENROLL_TIMEOUT);
 		if (ret) {
 			op = OP_NONE;
+			end_enroll();
 			reply("ERROR %d", ret);
 		}
 	} else if (!strcmp(line, "IDENTIFY")) {

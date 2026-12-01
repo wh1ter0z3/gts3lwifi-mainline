@@ -1,7 +1,7 @@
 # Maintainer: psigod <psigod@example.com>
 pkgname=gts3-fpd
 pkgver=1
-pkgrel=1
+pkgrel=2
 pkgdesc="Galaxy Tab S3 fingerprint sensor: Samsung's TrustZone HAL for fprintd"
 url="https://github.com/wh1ter0z3/gts3lwifi-mainline"
 arch="aarch64"
@@ -78,7 +78,7 @@ package() {
 }
 
 sha512sums="
-6e073f039c4e1d72106865f2cb2ee999d3888f0d535821f2d771c4d7a32ad27c545e6b1d787eba9d20572ae6bb315020ad86923d23cf0e6cb84c7a2639682d75  gts3-fpd.c
+c3e82390016cec3bb06b0481eb8d5c7790815215fcd2d6f9153e1904fffc220a0bebb5526bb6f90e008a7c8009e6eb5ed15c650c2bacf75b40711dc4884b17f1  gts3-fpd.c
 7f069aedba8f476360de9df42cfcf2b14d82611282c93e6c804bf15d5a07183f952e4e5b2a118dd0f5472dac2bf6887a0660b5a8573ae0c9f11652387918bffb  QSEEComAPI.c
 330082b524f4a9413fb2e341bea9ba94e6942a4f96b291e1e5d254d9f3475ada0e537c6972a9f5af71abf7ff996b71c362b51af7a4fe1ff09b31097981a6184d  QSEEComAPI.h
 211fc185080e73f73f1f85ee8eebf5677c4934bfcc1ccc2fbd776079aaddce65d17c50500974a3bb5f5346b63a315c13e2f9479d1f1d1f7ed86b3c813154d1bb  bionic-compat.h
