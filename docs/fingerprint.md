@@ -1,16 +1,24 @@
 # Fingerprint sensor (Home key)
 
-## Status (2026-11-20): HAL registers, TA loads, sensor blocked on SPI handoff
+## Status (2026-12-01): HAL registers, TA loads, the TA can't read the sensor
 
-**Update (2026-11-20):** on Android-on-mainline the full fingerprint HAL
-(AIDL V4) registers with the framework, the `dualfp` TA loads (app id 6) via
-our open dma-heap `libQSEEComAPI`, and the sensor powers on through
-`/dev/esfp0`. Every fingerprint command still returns **42**: the `dualfp`
-trustlet tries to read the Egis ET510 over SPI (TZ owns BLSP1 QUP6) and
-fails because our mainline driver does not perform the BLSP → TrustZone SPI
-ownership handoff that the downstream 3.18 kernel does. The 12.5 MHz SPI
-clock fix (patch 0220 on the `fp-spi-clock` branch) is correct and necessary
-but not sufficient — the BLSP/QUP6 TZ-protect SCM call is the remaining wall.
+On Android-on-mainline the full fingerprint HAL (AIDL V4) registers with the
+framework, the `dualfp` TA loads (app id 6) via our open dma-heap
+`libQSEEComAPI`, and the sensor powers on through `/dev/esfp0`. The TA then
+fails to read the Egis ET510's ID over SPI (`can't check sensortype : 0`),
+and every fingerprint command returns **42**. The 12.5 MHz SPI clock (patch
+0220 on the `fp-spi-clock` branch) is correct and necessary but not
+sufficient.
+
+An earlier theory blamed a missing BLSP → TrustZone SPI ownership call. Reading
+Samsung's 3.18 source (2026-11-23) ruled it out: the downstream kernel makes
+no such call. In its secure build it only switches the sensor's power and
+reset and the QUP6 core and AHB clocks, which our driver does too. The cause
+is open: QUP6/BLSP1 state left by mainline, bus votes, rail timing, or
+something HAL-side. Linux driving the bus itself (spi-gpio "bit banging")
+isn't possible on this tablet: TrustZone locks TLMM 25-28 as well as QUP6, and
+reading those pins resets it (unlike the Xiaomi Mi Note 2, another MSM8996,
+where only the QUP was locked).
 Full details in [trustzone.md](trustzone.md).
 
 On the `android` branch (kernel 7.3.1; the same work on 6.19.5 is on

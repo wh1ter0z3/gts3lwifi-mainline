@@ -55,7 +55,7 @@ only changes the SoC ID, the modem memory and the pins TrustZone may own.
 | Model | State |
 |---|---|
 | SM-T820 (Wi-Fi, `gts3lwifi`) | main target, everything below is tested on it |
-| SM-T825 (LTE, `gts3llte`) | boots to KDE (first report 2026-10-31); on Linux 7.3.1 (current `main` + modem branch) a tester reports a smooth UI, and Wi-Fi and audio working from boot (2026-11-07); modem off in `main` until tested (branch `t825-modem` turns it on, [lte](https://github.com/wh1ter0z3/gts3lwifi-mainline/blob/t825-modem/docs/lte.md)); top speakers left out until checked |
+| SM-T825 (LTE, `gts3llte`) | boots to KDE (first report 2026-10-31); an SM-T825Y installed with the dual boot installer boots Nura to Plasma with its panel and touchscreen working (issue #23); on Linux 7.3.1 (current `main` + modem branch) a tester reports a smooth UI, and Wi-Fi and audio working from boot (2026-11-07); modem off in `main` until tested (branch `t825-modem` turns it on, [lte](https://github.com/wh1ter0z3/gts3lwifi-mainline/blob/t825-modem/docs/lte.md)); top speakers left out until checked |
 
 ## Status
 
@@ -70,7 +70,7 @@ Works = tested on hardware. Details and test notes are in `docs/`.
 | eMMC | Works | HS400 |
 | microSD | Works | UHS-I (SDR104); hot-plug not tested |
 | Reboot, power-off | Works | through PS_HOLD, PSCI hangs in Samsung's TrustZone ([reboot](docs/reboot.md)) |
-| Suspend | Works | s2idle with deep sleep (RPM vmin) on every suspend, Wi-Fi and Bluetooth on; a 9 h night on battery: 100% -> 100%; plugging in a charger wakes the tablet (kernel r18); tested on an SM-T820 without a panel ([suspend](docs/suspend.md)) |
+| Suspend | Works without a screen | s2idle with deep sleep (RPM vmin) on every suspend, Wi-Fi and Bluetooth on; on an SM-T820 without a panel a 21 h sleep kept the battery at 100%, and every 60 s sleep is 55-60 s of vmin; plugging in a charger wakes the tablet (kernel r18); kernel r23 fixes a Bluetooth UART clock leak per suspend. **With a screen** a tester's tablet doesn't reach vmin yet (about 135 mA asleep, black screen after resume): being investigated with `tools/sleep-diag.sh` ([suspend](docs/suspend.md)) |
 | **Display and input** | | |
 | Display | Works | colours, brightness, blank/unblank; HBM (outdoor brightness) through the panel's `hbm` attribute ([display](docs/display.md)) |
 | GPU (Adreno 530) | Works | freedreno, OpenGL ES 3.1 ([gpu](docs/gpu.md)) |
@@ -89,8 +89,8 @@ Works = tested on hardware. Details and test notes are in `docs/`.
 | GPS / GNSS | Works on the SM-T820 | through geoclue (modem DSP in the main DT, gnss-share `qmi_loc` driver), first fix 2.5-8 min after boot. Off on the SM-T825 until tested ([gnss](docs/gnss.md)) |
 | LTE modem, SIM (SM-T825) | WIP | its stock LTE modem image fits the memory layout both models share; branch `t825-modem` boots it, untested. SIM, registration and SMS should work over QMI/ModemManager; no mobile data: the modem's data path (IPA v2.5) has no mainline driver ([lte](https://github.com/wh1ter0z3/gts3lwifi-mainline/blob/t825-modem/docs/lte.md)) |
 | **Power** | | |
-| Battery gauge | Works | [battery](docs/battery.md) |
-| Charging | Works | Samsung's 4.30 V and temperature limits, up to 2.7 A; opt-in 9 V AFC / QC 2.0; switched on by the charger, it only charges like stock, and holding the power key starts the system (needs lk2nd patch 0007) ([battery](docs/battery.md#switched-on-by-the-charger-the-charging-screen-like-stock)) |
+| Battery gauge | Works | the percentage scaled like Samsung's so that a full charge shows 100% (the charger often reports full while the gauge reads 90-95%), kept across boots (kernel r22) ([battery](docs/battery.md)) |
+| Charging | Works | Samsung's 4.30 V and temperature limits, up to 2.7 A; opt-in 9 V AFC / QC 2.0; while plugged in the battery shows as charging, as on Android (our `pmaports/upower`); switched on by the charger, it only charges like stock, and holding the power key starts the system (needs lk2nd patch 0007) ([battery](docs/battery.md#switched-on-by-the-charger-the-charging-screen-like-stock)) |
 | Flash LED | Works | as a torch |
 | **Multimedia** | | |
 | Speakers (4), headphones, microphones, headset mic | Works | jack detection and centre button tested on the T820; the speakers sound like stock (the stock speaker processing re-created from measurements) ([audio](docs/audio.md)) |
@@ -99,15 +99,38 @@ Works = tested on hardware. Details and test notes are in `docs/`.
 | **Sensors** | | |
 | Accelerometer, gyroscope, magnetometer | Works | auto-rotate with iio-sensor-proxy; KWin rotation fixes in `pmaports/kwin`; no compass heading yet ([sensors](docs/sensors.md)) |
 | Light sensor | Works | lux through iio-sensor-proxy; KWin auto-brightness is off by default and needs training (patch 0077, [sensors](docs/sensors.md)) |
-| Cover (hall) sensor | Not yet | test DT `dts/test/test-hall.dts`; waits for reliable suspend |
+| Cover (hall) sensor | Not yet | test DT `dts/test/test-hall.dts`, untested; can go into the main DT once tested on a tablet with its cover |
 | Grip sensor (SM-T825) | Not yet | test DT `dts/test/test-sar.dts`; nothing reads it without the modem |
 | **Software** | | |
 | postmarketOS with Plasma (Wayland) | Works | installed on the eMMC behind lk2nd; build and install it yourself, Plasma or console: [install-pmbootstrap](docs/install-pmbootstrap.md) (our original manual install: [pmos-install](docs/pmos-install.md)) |
-| TrustZone: fingerprint, Widevine L1 | Parked | Samsung's TrustZone apps load and run on mainline through our open `libQSEEComAPI` ([trustzone](docs/trustzone.md)). **Fingerprint** (Egis ET510, Home key): the HAL registers and the sensor powers on, but every command returns 42: the SPI handoff to TrustZone is missing in mainline ([fingerprint](docs/fingerprint.md)). **Widevine**: L1's TA loads and runs, with no HAL yet; L3 works today in Waydroid and Flatpak Firefox ([widevine](docs/widevine.md)) |
+| TrustZone: fingerprint, Widevine L1 | Parked | Samsung's TrustZone apps load and run on mainline through our open `libQSEEComAPI` ([trustzone](docs/trustzone.md)). **Fingerprint** (Egis ET510, Home key): the HAL registers, the TA loads and the sensor powers on, but the TA can't read the sensor's ID over its TrustZone-owned SPI bus, and then every command returns 42; the cause is unknown (Samsung's kernel does no SPI handoff to TrustZone, so it isn't that), and Linux can't drive that bus itself ([fingerprint](docs/fingerprint.md)). **Widevine**: L1's TA loads and runs, with no HAL yet; L3 works today in Waydroid and Flatpak Firefox ([widevine](docs/widevine.md)) |
 | Hardware encryption (eMMC ICE) | Works | the eMMC's inline crypto engine (ICE v2.1) through blk-crypto: fscrypt with `inlinecrypt` runs on it, in the standard AES-256-XTS format; kernel r16, tested on an SM-T820. Nothing is encrypted by default yet, and the dual boot layout's loop devices don't pass it through ([encryption](docs/encryption.md)) |
 | Waydroid (Android 13) | Works | Android apps on Linux, GPU-accelerated; an extra, not a stock Android replacement; optional `-waydroid` subpackage ([waydroid](docs/waydroid.md)) |
 
+## In `main` since test 4
+
+Fixed or added after dual boot test 4 (2026-11-24); they ship in the next
+test release:
+
+- **Charging screen like stock**: switched on by the charger, the tablet only
+  charges and shows the level; holding the power key starts the system,
+  unplugging switches it off (device package r30, lk2nd patch 0007)
+  ([battery](docs/battery.md#switched-on-by-the-charger-the-charging-screen-like-stock)).
+- **Battery percentage at full** scaled like Samsung's (kernel r22, device r31).
+- **Charging status while plugged in** stays "charging", as on Android, so a
+  boot from a weak USB port no longer powers an empty tablet off (`pmaports/upower`).
+- **Bluetooth UART clock leak** on every suspend fixed (kernel r23, patch 0241).
+- **LineageOS layout (option 5)**: after LineageOS restarts to recovery, a
+  normal start goes back to LineageOS (device r32, issue #32).
+- **`tools/sleep-diag.sh`**: measures deep sleep per suspend and lists what
+  stays on after a wake.
+
 ## Needs testing
+
+- **Suspend on a tablet with a screen**: run `tools/sleep-diag.sh` on battery
+  (instructions at the top of the script) and attach its output to an issue.
+- **The charging screen on a real panel**: the splash text and the screen
+  going dark were only tested on a board without a screen.
 
 Merged on 2026-11-06 after testing on an SM-T820 only (7.3.1 kernel). Reports
 from either model help, the SM-T825 most of all:
@@ -140,7 +163,7 @@ from either model help, the SM-T825 most of all:
 - `pmaports/` - postmarketOS device package (with the optional Waydroid subpackage and GNSS), the kernel patches, libcamera with autofocus, KWin with rotation fixes, iio-sensor-proxy with a restart fix, and gnss-share with a QMI LOC driver
 - `lk2nd/` - lk2nd device entries for the Wi-Fi and LTE models
 - `scripts/` - regenerate the kernel patch, build tester packages
-- `tools/` - on-device debugging aids: MMIO and PMIC (SPMI) register access, manual PCIe link retrain, TLMM pin sampling, RT5508 amplifier probe, GNSS test helper and QMI LOC client
+- `tools/` - on-device debugging aids: the sleep diagnosis (`sleep-diag.sh`), MMIO and PMIC (SPMI) register access, manual PCIe link retrain, TLMM pin sampling, RT5508 amplifier probe, GNSS test helper and QMI LOC client
 - `kernel/` - out-of-tree kernel additions (panel, fuel gauge, charger and MUIC drivers, bindings, Kconfig snippet)
 - `docs/` - notes per subsystem, the postmarketOS install, tester instructions and boot logs
 
