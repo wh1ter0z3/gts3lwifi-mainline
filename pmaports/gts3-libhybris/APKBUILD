@@ -15,19 +15,19 @@ source="libhybris-$_commit.tar.gz::https://github.com/libhybris/libhybris/archiv
 	0001-musl-build-postmarketOS-Nura.patch
 	0002-common-property-hooks-on-hosts-without-Android-init.patch
 	"
-builddir="$srcdir/libhybris-$_commit/hybris"
+builddir="$srcdir/libhybris-$_commit"
 
 _prefix=/usr/lib/gts3-fpd/hybris
 
 prepare() {
-	cd "$srcdir/libhybris-$_commit"
 	default_prepare
 	cd hybris
 	NOCONFIGURE=1 ./autogen.sh
 }
 
 build() {
-	local h="$srcdir/libhybris-$_commit/musl-android-headers"
+	local h="$builddir/musl-android-headers"
+	cd hybris
 	# musl lacks bits of glibc that libhybris uses: the forced includes
 	# provide them, but break configure's own tests, so make only
 	CPPFLAGS="$CPPFLAGS -D_GNU_SOURCE -U_FORTIFY_SOURCE -I$h" \
@@ -47,6 +47,7 @@ build() {
 }
 
 package() {
+	cd hybris
 	for d in include common properties hardware; do
 		make -C $d DESTDIR="$pkgdir" install
 	done
