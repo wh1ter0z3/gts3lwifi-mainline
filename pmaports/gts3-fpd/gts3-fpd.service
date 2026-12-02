@@ -1,0 +1,27 @@
+[Unit]
+Description=Fingerprint sensor (Samsung's TrustZone HAL through libhybris)
+Documentation=https://github.com/wh1ter0z3/gts3lwifi-mainline/blob/main/docs/fingerprint.md
+# Samsung's libraries come from the tablet's own stock system (gts3-fp-blobs)
+ConditionPathExists=/var/lib/gts3-fpd/android/vendor/lib64/hw/fingerprint.default.so
+# the TrustZone apps, copied from the apnhlos partition
+After=gts3-firmware.service
+
+[Service]
+ExecStartPre=-/sbin/modprobe qcom_qseecom_dev
+ExecStart=/usr/libexec/gts3-fpd
+# fprintd may have started without the sensor
+ExecStartPost=-/bin/systemctl try-restart fprintd.service
+ExecStopPost=-/bin/rm -f /run/gts3-fpd.env
+Environment=LD_LIBRARY_PATH=/usr/lib/gts3-fpd/hybris/lib
+Environment=HYBRIS_LD_LIBRARY_PATH=/usr/lib/gts3-fpd/android/lib64:/var/lib/gts3-fpd/android/system/lib64:/var/lib/gts3-fpd/android/vendor/lib64:/var/lib/gts3-fpd/android/vendor/lib64/hw
+# The HAL uses Android's paths; they exist only in this service's mount
+# namespace (the empty directories in / are just mount points)
+StateDirectory=gts3-fpd gts3-fpd/data
+StateDirectoryMode=0700
+BindPaths=/var/lib/gts3-fpd/data:/data
+BindReadOnlyPaths=/usr/lib/gts3-fpd/system:/system /usr/lib/gts3-fpd/vendor:/vendor
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,519 @@
+diff --git a/libfprint/drivers/samsung-tz.c b/libfprint/drivers/samsung-tz.c
+--- a/libfprint/drivers/samsung-tz.c	1970-01-01 05:30:00.000000000 +0530
++++ b/libfprint/drivers/samsung-tz.c	2026-12-02 00:14:36.566405505 +0530
+@@ -0,0 +1,492 @@
++/*
++ * Samsung TrustZone fingerprint sensors through gts3-fpd
++ *
++ * Copyright (C) 2026 psigod
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++/*
++ * On the Galaxy Tab S3 (Egis ET510 in the Home key) the sensor belongs to
++ * TrustZone: Samsung's fingerprint app there captures, enrolls and matches,
++ * and keeps the templates. gts3-fpd runs Samsung's Android HAL for it and
++ * offers it on a UNIX socket, in text lines:
++ *
++ *   to it:   ENROLL | IDENTIFY | LIST | DELETE <fid> | CANCEL
++ *   from it: ACQUIRED <code> | ENROLL <fid> <samples left> | MATCH <fid> |
++ *            NOMATCH | LIST [<fid>...] | DELETED <fid> | ERROR <code> | OK
++ *
++ * A print is the HAL's finger id (fid), stored on the device. The device
++ * is found through FP_SAMSUNG_TZ=<socket path> in fprintd's environment.
++ */
++
++#define FP_COMPONENT "samsung_tz"
++
++#include <stdio.h>
++
++#include <gio/gio.h>
++#include <gio/gunixsocketaddress.h>
++
++#include "drivers_api.h"
++
++#define ENROLL_STAGES	5
++
++/* Android's fingerprint_acquired_info_t */
++enum {
++	ACQUIRED_GOOD = 0,
++	ACQUIRED_PARTIAL = 1,
++	ACQUIRED_INSUFFICIENT = 2,
++	ACQUIRED_IMAGER_DIRTY = 3,
++	ACQUIRED_TOO_SLOW = 4,
++	ACQUIRED_TOO_FAST = 5,
++};
++
++/* Android's fingerprint_error_t */
++enum {
++	ERROR_TIMEOUT = 3,
++	ERROR_NO_SPACE = 4,
++	ERROR_CANCELED = 5,
++	ERROR_UNABLE_TO_REMOVE = 6,
++	ERROR_LOCKOUT = 7,
++};
++
++struct _FpiDeviceSamsungTz
++{
++  FpDevice            parent;
++
++  GSocketConnection  *conn;
++  GDataInputStream   *in;
++  GCancellable       *cancel_read;
++  gint                enroll_stage;
++  guint               enroll_total;	/* samples the HAL asks for */
++  gboolean            cancelling;
++};
++
++G_DECLARE_FINAL_TYPE (FpiDeviceSamsungTz, fpi_device_samsung_tz, FPI, DEVICE_SAMSUNG_TZ, FpDevice)
++G_DEFINE_TYPE (FpiDeviceSamsungTz, fpi_device_samsung_tz, FP_TYPE_DEVICE)
++
++static const FpIdEntry id_table[] = {
++  { .virtual_envvar = "FP_SAMSUNG_TZ" },
++  { .virtual_envvar = NULL }
++};
++
++static FpPrint *
++print_for_fid (FpDevice *dev, guint32 fid)
++{
++  FpPrint *print = fp_print_new (dev);
++
++  fpi_print_set_type (print, FPI_PRINT_RAW);
++  fpi_print_set_device_stored (print, TRUE);
++  g_object_set (print, "fpi-data", g_variant_new_uint32 (fid), NULL);
++  return print;
++}
++
++static guint32
++print_fid (FpPrint *print)
++{
++  g_autoptr(GVariant) data = NULL;
++
++  g_object_get (print, "fpi-data", &data, NULL);
++  if (!data || !g_variant_is_of_type (data, G_VARIANT_TYPE_UINT32))
++    return 0;
++  return g_variant_get_uint32 (data);
++}
++
++static gboolean
++send_line (FpiDeviceSamsungTz *self, const char *line, GError **error)
++{
++  GOutputStream *out = g_io_stream_get_output_stream (G_IO_STREAM (self->conn));
++  g_autofree char *msg = g_strconcat (line, "\n", NULL);
++
++  fp_dbg ("-> %s", line);
++  return g_output_stream_write_all (out, msg, strlen (msg), NULL, NULL, error);
++}
++
++/* Start an operation; on failure the current action ends with the error */
++static void
++start (FpDevice *dev, const char *line)
++{
++  FpiDeviceSamsungTz *self = FPI_DEVICE_SAMSUNG_TZ (dev);
++  GError *error = NULL;
++
++  self->cancelling = FALSE;
++  if (!send_line (self, line, &error))
++    fpi_device_action_error (dev, error);
++}
++
++static GError *
++error_from_hal (FpiDeviceAction action, int code)
++{
++  switch (code)
++    {
++    case ERROR_CANCELED:
++      return g_error_new (G_IO_ERROR, G_IO_ERROR_CANCELLED, "Cancelled");
++
++    case ERROR_NO_SPACE:
++      return fpi_device_error_new (FP_DEVICE_ERROR_DATA_FULL);
++
++    case ERROR_TIMEOUT:
++      if (action == FPI_DEVICE_ACTION_ENROLL)
++        return fpi_device_retry_new_msg (FP_DEVICE_RETRY_GENERAL,
++                                         "Enrollment timed out");
++      break;
++
++    case ERROR_UNABLE_TO_REMOVE:
++      return fpi_device_error_new (FP_DEVICE_ERROR_DATA_NOT_FOUND);
++    }
++  return fpi_device_error_new_msg (FP_DEVICE_ERROR_GENERAL,
++                                   "Fingerprint HAL error %d", code);
++}
++
++static GError *
++retry_from_acquired (int code)
++{
++  switch (code)
++    {
++    case ACQUIRED_PARTIAL:
++      return fpi_device_retry_new (FP_DEVICE_RETRY_CENTER_FINGER);
++
++    case ACQUIRED_INSUFFICIENT:
++    case ACQUIRED_IMAGER_DIRTY:
++      return fpi_device_retry_new (FP_DEVICE_RETRY_GENERAL);
++
++    case ACQUIRED_TOO_SLOW:
++      return fpi_device_retry_new (FP_DEVICE_RETRY_REMOVE_FINGER);
++
++    case ACQUIRED_TOO_FAST:
++      return fpi_device_retry_new (FP_DEVICE_RETRY_TOO_SHORT);
++    }
++  /* good, or Samsung's vendor codes (10001...) */
++  return NULL;
++}
++
++static void
++handle_match (FpDevice *dev, FpiDeviceAction action, guint32 fid)
++{
++  FpPrint *found = NULL;
++  g_autoptr(FpPrint) scan = fid ? print_for_fid (dev, fid) : NULL;
++
++  if (action == FPI_DEVICE_ACTION_VERIFY)
++    {
++      FpPrint *print;
++
++      fpi_device_get_verify_data (dev, &print);
++      if (fid && print_fid (print) == fid)
++        fpi_device_verify_report (dev, FPI_MATCH_SUCCESS, g_steal_pointer (&scan), NULL);
++      else
++        fpi_device_verify_report (dev, FPI_MATCH_FAIL, g_steal_pointer (&scan), NULL);
++      fpi_device_report_finger_status (dev, FP_FINGER_STATUS_NONE);
++      fpi_device_verify_complete (dev, NULL);
++    }
++  else
++    {
++      GPtrArray *prints;
++      guint i;
++
++      fpi_device_get_identify_data (dev, &prints);
++      for (i = 0; fid && i < prints->len; i++)
++        if (print_fid (g_ptr_array_index (prints, i)) == fid)
++          {
++            found = g_ptr_array_index (prints, i);
++            break;
++          }
++      fpi_device_identify_report (dev, found, g_steal_pointer (&scan), NULL);
++      fpi_device_report_finger_status (dev, FP_FINGER_STATUS_NONE);
++      fpi_device_identify_complete (dev, NULL);
++    }
++}
++
++static void
++handle_list (FpDevice *dev, const char *rest)
++{
++  g_autoptr(GPtrArray) prints = g_ptr_array_new_with_free_func (g_object_unref);
++  g_auto(GStrv) fids = g_strsplit (rest, " ", -1);
++  guint i;
++
++  for (i = 0; fids[i]; i++)
++    if (*fids[i])
++      g_ptr_array_add (prints, print_for_fid (dev, g_ascii_strtoull (fids[i], NULL, 10)));
++  fpi_device_list_complete (dev, g_steal_pointer (&prints), NULL);
++}
++
++static void
++handle_line (FpiDeviceSamsungTz *self, const char *line)
++{
++  FpDevice *dev = FP_DEVICE (self);
++  FpiDeviceAction action = fpi_device_get_current_action (dev);
++  guint fid, left;
++  int code;
++
++  fp_dbg ("<- %s (action %d)", line, action);
++
++  if (sscanf (line, "ACQUIRED %d", &code) == 1)
++    {
++      GError *retry = retry_from_acquired (code);
++
++      if (!retry)
++        {
++          fpi_device_report_finger_status_changes (dev, FP_FINGER_STATUS_PRESENT,
++                                                   FP_FINGER_STATUS_NONE);
++          return;
++        }
++      if (action == FPI_DEVICE_ACTION_ENROLL)
++        fpi_device_enroll_progress (dev, self->enroll_stage, NULL, retry);
++      else
++        g_error_free (retry);   /* the HAL keeps trying on its own */
++      return;
++    }
++
++  if (sscanf (line, "ENROLL %u %u", &fid, &left) == 2)
++    {
++      FpPrint *print;
++
++      if (action != FPI_DEVICE_ACTION_ENROLL)
++        return;
++      fpi_device_report_finger_status_changes (dev, FP_FINGER_STATUS_NONE,
++                                               FP_FINGER_STATUS_PRESENT);
++      if (left)
++        {
++          /* the HAL counts samples (often 20+): scale them to the stages */
++          gint stage;
++
++          if (!self->enroll_total)
++            self->enroll_total = left + 1;
++          stage = ENROLL_STAGES * (self->enroll_total - MIN (left, self->enroll_total)) /
++                  self->enroll_total;
++          stage = MIN (stage, ENROLL_STAGES - 1);
++          if (stage > self->enroll_stage)
++            {
++              self->enroll_stage = stage;
++              fpi_device_enroll_progress (dev, self->enroll_stage, NULL, NULL);
++            }
++          return;
++        }
++      fpi_device_get_enroll_data (dev, &print);
++      fpi_print_set_type (print, FPI_PRINT_RAW);
++      fpi_print_set_device_stored (print, TRUE);
++      g_object_set (print, "fpi-data", g_variant_new_uint32 (fid), NULL);
++      fpi_device_enroll_progress (dev, ENROLL_STAGES, NULL, NULL);
++      fpi_device_report_finger_status (dev, FP_FINGER_STATUS_NONE);
++      fpi_device_enroll_complete (dev, g_object_ref (print), NULL);
++      return;
++    }
++
++  if (sscanf (line, "MATCH %u", &fid) == 1)
++    {
++      if (action == FPI_DEVICE_ACTION_VERIFY || action == FPI_DEVICE_ACTION_IDENTIFY)
++        handle_match (dev, action, fid);
++      return;
++    }
++
++  if (g_str_equal (line, "NOMATCH"))
++    {
++      if (action == FPI_DEVICE_ACTION_VERIFY || action == FPI_DEVICE_ACTION_IDENTIFY)
++        handle_match (dev, action, 0);
++      return;
++    }
++
++  if (g_str_has_prefix (line, "LIST"))
++    {
++      if (action == FPI_DEVICE_ACTION_LIST)
++        handle_list (dev, line + 4);
++      return;
++    }
++
++  if (sscanf (line, "DELETED %u", &fid) == 1)
++    {
++      if (action == FPI_DEVICE_ACTION_DELETE)
++        fpi_device_delete_complete (dev, NULL);
++      return;
++    }
++
++  if (g_str_equal (line, "OK"))
++    {
++      /* the answer to CANCEL */
++      if (self->cancelling && action != FPI_DEVICE_ACTION_NONE)
++        fpi_device_action_error (dev, g_error_new (G_IO_ERROR, G_IO_ERROR_CANCELLED,
++                                                   "Cancelled"));
++      self->cancelling = FALSE;
++      return;
++    }
++
++  if (sscanf (line, "ERROR %d", &code) == 1 || g_str_has_prefix (line, "ERROR"))
++    {
++      GError *error;
++
++      if (action == FPI_DEVICE_ACTION_NONE)
++        return;
++      if (g_str_has_prefix (line, "ERROR ") && g_ascii_isdigit (line[6]))
++        error = error_from_hal (action, code);
++      else
++        error = fpi_device_error_new_msg (FP_DEVICE_ERROR_GENERAL, "%s", line);
++      if (action == FPI_DEVICE_ACTION_ENROLL && error->domain == FP_DEVICE_RETRY)
++        {
++          /* a timeout: the HAL ended this enrolment, so end it here too */
++          g_clear_error (&error);
++          error = fpi_device_error_new_msg (FP_DEVICE_ERROR_GENERAL,
++                                            "Enrollment timed out");
++        }
++      fpi_device_action_error (dev, error);
++      return;
++    }
++}
++
++static void read_next (FpiDeviceSamsungTz *self);
++
++static void
++on_line (GObject *source, GAsyncResult *res, gpointer user_data)
++{
++  FpiDeviceSamsungTz *self = user_data;
++  g_autoptr(GError) error = NULL;
++  g_autofree char *line = NULL;
++
++  line = g_data_input_stream_read_line_finish (G_DATA_INPUT_STREAM (source), res,
++                                               NULL, &error);
++  if (!line)
++    {
++      if (!g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
++        {
++          FpiDeviceAction action = fpi_device_get_current_action (FP_DEVICE (self));
++
++          fp_warn ("gts3-fpd connection lost: %s", error ? error->message : "closed");
++          if (action != FPI_DEVICE_ACTION_NONE)
++            fpi_device_action_error (FP_DEVICE (self),
++                                     fpi_device_error_new (FP_DEVICE_ERROR_REMOVED));
++          fpi_device_remove (FP_DEVICE (self));
++        }
++      return;
++    }
++  handle_line (self, line);
++  read_next (self);
++}
++
++static void
++read_next (FpiDeviceSamsungTz *self)
++{
++  g_data_input_stream_read_line_async (self->in, G_PRIORITY_DEFAULT,
++                                       self->cancel_read, on_line, self);
++}
++
++static void
++dev_open (FpDevice *dev)
++{
++  FpiDeviceSamsungTz *self = FPI_DEVICE_SAMSUNG_TZ (dev);
++  g_autoptr(GSocketClient) client = g_socket_client_new ();
++  g_autoptr(GSocketAddress) addr = NULL;
++  GError *error = NULL;
++
++  addr = g_unix_socket_address_new (fpi_device_get_virtual_env (dev));
++  self->conn = g_socket_client_connect (client, G_SOCKET_CONNECTABLE (addr), NULL, &error);
++  if (!self->conn)
++    {
++      fpi_device_open_complete (dev, error);
++      return;
++    }
++  self->in = g_data_input_stream_new (g_io_stream_get_input_stream (G_IO_STREAM (self->conn)));
++  g_data_input_stream_set_newline_type (self->in, G_DATA_STREAM_NEWLINE_TYPE_LF);
++  self->cancel_read = g_cancellable_new ();
++  read_next (self);
++  fpi_device_open_complete (dev, NULL);
++}
++
++static void
++dev_close (FpDevice *dev)
++{
++  FpiDeviceSamsungTz *self = FPI_DEVICE_SAMSUNG_TZ (dev);
++
++  g_cancellable_cancel (self->cancel_read);
++  g_clear_object (&self->cancel_read);
++  g_clear_object (&self->in);
++  if (self->conn)
++    g_io_stream_close (G_IO_STREAM (self->conn), NULL, NULL);
++  g_clear_object (&self->conn);
++  fpi_device_close_complete (dev, NULL);
++}
++
++static void
++dev_enroll (FpDevice *dev)
++{
++  FpiDeviceSamsungTz *self = FPI_DEVICE_SAMSUNG_TZ (dev);
++
++  self->enroll_stage = 0;
++  self->enroll_total = 0;
++  fpi_device_report_finger_status (dev, FP_FINGER_STATUS_NEEDED);
++  start (dev, "ENROLL");
++}
++
++static void
++dev_verify_identify (FpDevice *dev)
++{
++  fpi_device_report_finger_status (dev, FP_FINGER_STATUS_NEEDED);
++  start (dev, "IDENTIFY");
++}
++
++static void
++dev_list (FpDevice *dev)
++{
++  start (dev, "LIST");
++}
++
++static void
++dev_delete (FpDevice *dev)
++{
++  g_autofree char *line = NULL;
++  FpPrint *print;
++
++  fpi_device_get_delete_data (dev, &print);
++  line = g_strdup_printf ("DELETE %u", print_fid (print));
++  start (dev, line);
++}
++
++static void
++dev_cancel (FpDevice *dev)
++{
++  FpiDeviceSamsungTz *self = FPI_DEVICE_SAMSUNG_TZ (dev);
++  g_autoptr(GError) error = NULL;
++
++  self->cancelling = TRUE;
++  if (!send_line (self, "CANCEL", &error))
++    fp_warn ("cancel: %s", error->message);
++}
++
++static void
++fpi_device_samsung_tz_init (FpiDeviceSamsungTz *self)
++{
++}
++
++static void
++fpi_device_samsung_tz_class_init (FpiDeviceSamsungTzClass *klass)
++{
++  FpDeviceClass *dev_class = FP_DEVICE_CLASS (klass);
++
++  dev_class->id = FP_COMPONENT;
++  dev_class->full_name = "Samsung TrustZone fingerprint sensor";
++  dev_class->type = FP_DEVICE_TYPE_VIRTUAL;
++  dev_class->id_table = id_table;
++  dev_class->nr_enroll_stages = ENROLL_STAGES;
++  dev_class->scan_type = FP_SCAN_TYPE_PRESS;
++  dev_class->temp_hot_seconds = -1;
++
++  dev_class->open = dev_open;
++  dev_class->close = dev_close;
++  dev_class->enroll = dev_enroll;
++  dev_class->verify = dev_verify_identify;
++  dev_class->identify = dev_verify_identify;
++  dev_class->list = dev_list;
++  dev_class->delete = dev_delete;
++  dev_class->cancel = dev_cancel;
++
++  fpi_device_class_auto_initialize_features (dev_class);
++}
+diff --git a/libfprint/meson.build b/libfprint/meson.build
+--- a/libfprint/meson.build	2025-02-20 23:11:27.000000000 +0530
++++ b/libfprint/meson.build	2026-12-02 00:07:19.195182157 +0530
+@@ -153,6 +153,8 @@
+         [ 'drivers/realtek/realtek.c' ],
+     'focaltech_moc' :
+         [ 'drivers/focaltech_moc/focaltech_moc.c' ],
++    'samsung_tz' :
++        [ 'drivers/samsung-tz.c' ],
+ }
+ 
+ helper_sources = {
+diff --git a/meson.build b/meson.build
+--- a/meson.build	2025-02-20 23:11:27.000000000 +0530
++++ b/meson.build	2026-12-02 00:07:19.195004795 +0530
+@@ -115,6 +115,7 @@
+ ]
+ 
+ default_drivers = [
++    'samsung_tz',
+     'upektc_img',
+     'vfs5011',
+     'vfs7552',

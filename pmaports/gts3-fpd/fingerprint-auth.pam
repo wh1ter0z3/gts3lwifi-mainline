@@ -1,0 +1,6 @@
+# Fingerprint through fprintd, for KDE's lock screen: Alpine's kde-fingerprint
+# (kscreenlocker) includes this file, as on Fedora
+auth     required  pam_fprintd.so
+account  include   base-account
+password required  pam_deny.so
+session  include   base-session-noninteractive

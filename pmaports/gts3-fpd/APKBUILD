@@ -1,0 +1,87 @@
+# Maintainer: psigod <psigod@example.com>
+pkgname=gts3-fpd
+pkgver=1
+pkgrel=0
+pkgdesc="Galaxy Tab S3 fingerprint sensor: Samsung's TrustZone HAL for fprintd"
+url="https://github.com/wh1ter0z3/gts3lwifi-mainline"
+arch="aarch64"
+license="GPL-2.0-or-later AND BSD-3-Clause"
+depends="gts3-libhybris fprintd fprintd-pam libfprint>=1.94.9-r100"
+install_if="device-samsung-gts3lwifi fprintd"
+options="!check !strip !tracedeps"
+source="
+	gts3-fpd.c
+	QSEEComAPI.c
+	QSEEComAPI.h
+	bionic-compat.h
+	bionic-stddef.h
+	bionic-stdint.h
+	gts3-fpd.service
+	fprintd-gts3-fpd.conf
+	fingerprint-auth.pam
+	postlogin.pam
+	build.prop
+	gts3-fp-blobs
+	"
+builddir="$srcdir"
+
+build() {
+	$CC $CFLAGS -Wall -o gts3-fpd gts3-fpd.c $LDFLAGS
+
+	# The open libQSEEComAPI and the stubs the stock libraries expect are
+	# loaded by libhybris' Android linker: build them for bionic, without
+	# a C library of our own (bionic-compat.h declares what they use).
+	mkdir -p bionic-inc
+	cp bionic-stddef.h bionic-inc/stddef.h
+	cp bionic-stdint.h bionic-inc/stdint.h
+	: > empty.c
+	for l in libc.so liblog.so libdl.so ld-android.so \
+	    libclang_rt.ubsan_standalone-aarch64-android.so; do
+		$CC -shared -nostdlib -Wl,-soname,$l -o stub-$l empty.c
+	done
+	$CC -O2 -Wall -fPIC -shared -DQSEECOM_BIONIC -nostdinc -isystem bionic-inc -I. \
+		-ffreestanding -fno-stack-protector -nostdlib \
+		-Wl,-soname,libQSEEComAPI.so -Wl,--allow-shlib-undefined \
+		-o libQSEEComAPI.so QSEEComAPI.c \
+		-Wl,--no-as-needed ./stub-liblog.so ./stub-libc.so
+}
+
+package() {
+	local lib="$pkgdir"/usr/lib/gts3-fpd
+
+	install -Dm755 gts3-fpd "$pkgdir"/usr/libexec/gts3-fpd
+	install -Dm755 gts3-fp-blobs "$pkgdir"/usr/bin/gts3-fp-blobs
+
+	# libhybris loads these before the stock libraries
+	install -Dm644 libQSEEComAPI.so "$lib"/android/lib64/libQSEEComAPI.so
+	for l in libdl.so ld-android.so libclang_rt.ubsan_standalone-aarch64-android.so; do
+		install -Dm644 stub-$l "$lib"/android/lib64/$l
+	done
+
+	# what the service binds over /system and /vendor
+	install -Dm644 build.prop "$lib"/system/build.prop
+	mkdir -p "$lib"/vendor/firmware_mnt
+	ln -s /lib/firmware/updates/qcom/msm8996/samsung/gts3/tz "$lib"/vendor/firmware_mnt/image
+	mkdir -p "$pkgdir"/system "$pkgdir"/vendor "$pkgdir"/data
+
+	install -Dm644 gts3-fpd.service "$pkgdir"/usr/lib/systemd/system/gts3-fpd.service
+	install -Dm644 fprintd-gts3-fpd.conf \
+		"$pkgdir"/usr/lib/systemd/system/fprintd.service.d/gts3-fpd.conf
+	install -Dm644 fingerprint-auth.pam "$pkgdir"/etc/pam.d/fingerprint-auth
+	install -Dm644 postlogin.pam "$pkgdir"/etc/pam.d/postlogin
+}
+
+sha512sums="
+6add40e8406c512f321d5d6a4f2232bc29e580e96ffa8c01315303b1b8325023d212da1ac961d91f401e1414c07a849aa699b6d63252fed06cafe6c0574bf4b8  gts3-fpd.c
+7f069aedba8f476360de9df42cfcf2b14d82611282c93e6c804bf15d5a07183f952e4e5b2a118dd0f5472dac2bf6887a0660b5a8573ae0c9f11652387918bffb  QSEEComAPI.c
+330082b524f4a9413fb2e341bea9ba94e6942a4f96b291e1e5d254d9f3475ada0e537c6972a9f5af71abf7ff996b71c362b51af7a4fe1ff09b31097981a6184d  QSEEComAPI.h
+211fc185080e73f73f1f85ee8eebf5677c4934bfcc1ccc2fbd776079aaddce65d17c50500974a3bb5f5346b63a315c13e2f9479d1f1d1f7ed86b3c813154d1bb  bionic-compat.h
+3542331cc9c35f4dd543472c1ddc0e5ac12e71f0e9d26d9979a5d8df96cfc33d0eb0ddfe9489dd06ddbc39e79aee49b99d8387cf16814d2e430dc298af38692a  bionic-stddef.h
+3542331cc9c35f4dd543472c1ddc0e5ac12e71f0e9d26d9979a5d8df96cfc33d0eb0ddfe9489dd06ddbc39e79aee49b99d8387cf16814d2e430dc298af38692a  bionic-stdint.h
+b5a69de01cce47a65e908aa369c74f528f1bdbffce75559701cf7af33b0dc530bf027b3a9d4c87b0842b427811764babd7fcae872d25c03ede1698ae6da0bdc5  gts3-fpd.service
+a3ba97f5197d361cc6ef7a6edc10371380d1fc6ea4412275353f5caf448fe49e8ca6bdeb92c0cc3a8aff9d9fa5823ca15f36bc7a1f2989d73f09d2a24b4dab4a  fprintd-gts3-fpd.conf
+92cbb7eccdf43450d2a909100f2e3ec56bb7f1b063a98271c9e01c4577fd001e716815776267059edacd0a572c303ab9497b5e868757f0f4df08e58b98f33e85  fingerprint-auth.pam
+7229128934fb7d171b62aa54ebda5fe4cf4db64af9c9929c56b8615b7e9cd919dc775e3048358077d48f4247c4a6764edb1dd4206522e4df33e2a47c6bf0b63a  postlogin.pam
+390a3cbfb0530832cb500a27e03d37853d203307bc866e1e4e2768f746a8aa2c21659f26ed5ae9a7c8bfd52b545358c2ba4d0e0cfaa9ac734fed82ca6af2bd64  build.prop
+f2ab05b7191bb34cf53933d2543a6ac822b0c18410eb9c9379d918c739bffa5e73c0e8ab4e78b36d91f866a672af8fdace172c240e46ae37d9f046928740b7cb  gts3-fp-blobs
+"

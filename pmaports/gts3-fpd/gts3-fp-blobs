@@ -1,0 +1,68 @@
+#!/bin/sh
+# Copy the Samsung/Android 9 libraries the fingerprint sensor needs from the
+# tablet's own stock system (they can't be shipped) to /var/lib/gts3-fpd.
+#
+#   gts3-fp-blobs <stock system>
+#
+# <stock system> is the stock Android 9 system partition (SM-T820/T825
+# firmware): a block device, a raw ext4 image of it (sparse images: convert
+# with simg2img first), or a directory with its files (system/ or its root).
+set -eu
+
+DEST=/var/lib/gts3-fpd/android
+
+SYSTEM_LIBS="libbase.so libbinder.so libc++.so libc.so libcutils.so liblog.so
+	libm.so libutils.so libvndksupport.so"
+VENDOR_LIBS="libbauthserver.so libbauthtzcommon.so libcrypto.so
+	libegis_fp_normal_sensor_test.so libgf_in_system_lib.so
+	libqfp_sensortest.so libsynaFpSensorTestNwd.so"
+HW_LIBS="fingerprint.default.so gatekeeper.mdfpp.so"
+
+die() { echo "gts3-fp-blobs: $*" >&2; exit 1; }
+
+[ $# -eq 1 ] || die "usage: gts3-fp-blobs <stock system: device, image or directory>"
+[ "$(id -u)" = 0 ] || die "run as root"
+
+src=$1
+mnt=
+cleanup() { [ -z "$mnt" ] || { umount "$mnt"; rmdir "$mnt"; }; }
+trap cleanup EXIT
+
+if [ -d "$src" ]; then
+	root=$src
+else
+	[ -e "$src" ] || die "$src: not found"
+	if [ "$(od -An -N4 -tx4 "$src" | tr -d ' ')" = ed26ff3a ]; then
+		die "$src is a sparse image: convert it first (simg2img $src system.raw)"
+	fi
+	mnt=$(mktemp -d)
+	mount -o ro,noload "$src" "$mnt" 2>/dev/null || mount -o ro "$src" "$mnt" ||
+		die "can't mount $src"
+	root=$mnt
+fi
+# the partition's root, or a directory that holds system/
+[ -d "$root/lib64" ] || root=$root/system
+[ -f "$root/vendor/lib64/hw/fingerprint.default.so" ] ||
+	die "no Samsung fingerprint HAL in $1 (vendor/lib64/hw/fingerprint.default.so)"
+
+copy() {
+	mkdir -p "$DEST/$2"
+	for l in $3; do
+		[ -f "$root/$1/$l" ] || die "missing $1/$l"
+		install -m644 "$root/$1/$l" "$DEST/$2/$l"
+	done
+}
+rm -rf "$DEST.new"
+DEST=$DEST.new
+copy lib64 system/lib64 "$SYSTEM_LIBS"
+copy vendor/lib64 vendor/lib64 "$VENDOR_LIBS"
+copy vendor/lib64/hw vendor/lib64/hw "$HW_LIBS"
+DEST=${DEST%.new}
+rm -rf "$DEST"
+mv "$DEST.new" "$DEST"
+echo "Copied $(find "$DEST" -name '*.so' | wc -l) libraries to $DEST"
+
+if [ -d /run/systemd/system ]; then
+	systemctl enable gts3-fpd.service >/dev/null 2>&1 || true
+	systemctl restart gts3-fpd.service || true
+fi

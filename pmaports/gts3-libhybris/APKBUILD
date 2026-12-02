@@ -1,0 +1,62 @@
+# Maintainer: psigod <psigod@example.com>
+# libhybris for the Tab S3's fingerprint sensor (gts3-fpd): only its Android
+# linker and the hardware module loader, on musl, in a private prefix.
+pkgname=gts3-libhybris
+_commit=7079712a42ea2754adf747e70c6cc75764c8596e
+pkgver=0.0.5_git20230602
+pkgrel=0
+pkgdesc="libhybris (Android linker on musl) for the Galaxy Tab S3 fingerprint sensor"
+url="https://github.com/libhybris/libhybris"
+arch="aarch64"
+license="Apache-2.0"
+makedepends="autoconf automake libtool linux-headers wayland-dev"
+options="!check !tracedeps"
+source="libhybris-$_commit.tar.gz::https://github.com/libhybris/libhybris/archive/$_commit.tar.gz
+	0001-musl-build-postmarketOS-Nura.patch
+	0002-common-property-hooks-on-hosts-without-Android-init.patch
+	"
+builddir="$srcdir/libhybris-$_commit/hybris"
+
+_prefix=/usr/lib/gts3-fpd/hybris
+
+prepare() {
+	cd "$srcdir/libhybris-$_commit"
+	default_prepare
+	cd hybris
+	NOCONFIGURE=1 ./autogen.sh
+}
+
+build() {
+	local h="$srcdir/libhybris-$_commit/musl-android-headers"
+	# musl lacks bits of glibc that libhybris uses: the forced includes
+	# provide them, but break configure's own tests, so make only
+	CPPFLAGS="$CPPFLAGS -D_GNU_SOURCE -U_FORTIFY_SOURCE -I$h" \
+	CFLAGS="-O2" CXXFLAGS="-O2" \
+	./configure \
+		--prefix=$_prefix \
+		--with-android-headers="$h" \
+		--enable-arch=arm64 \
+		--with-default-egl-platform=null \
+		--disable-glvnd \
+		--disable-mesa
+	local f="-O2 -D_GNU_SOURCE -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0"
+	f="$f -include sys/cdefs.h -include hybris-musl.h"
+	for d in include common properties hardware; do
+		make -C $d CFLAGS="$f" CXXFLAGS="$f"
+	done
+}
+
+package() {
+	for d in include common properties hardware; do
+		make -C $d DESTDIR="$pkgdir" install
+	done
+	# development files are of no use outside gts3-fpd
+	rm -rf "$pkgdir"$_prefix/include "$pkgdir"$_prefix/lib/pkgconfig
+	find "$pkgdir" -name '*.la' -delete
+}
+
+sha512sums="
+c96fae250c84b6f972baee3e6ba60e1a48ee9fa34f169f742c677b073699445f6694becd5ccd876220eb877b4af94475702efde9de3ef70bf9e345bf6bd64148  libhybris-7079712a42ea2754adf747e70c6cc75764c8596e.tar.gz
+226126058d4432551b786450ba580c7451dce7347b5031d9234c053a61fe51a789ee91088f9aa06dee7ecb9ad6ba7f96c0ec79cd1b2e8c1fa3d206a46cbd1090  0001-musl-build-postmarketOS-Nura.patch
+1a0d76ceb0a4ba749b9997104763eb9ae02806be77d48599b18dc021a6228e6228bd7a3e911089fcaff4c18e35ba3e621c84d53e932edd14630ddb0a5d72f6af  0002-common-property-hooks-on-hosts-without-Android-init.patch
+"

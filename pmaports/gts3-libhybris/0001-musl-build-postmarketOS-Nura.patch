@@ -1,0 +1,680 @@
+diff --git a/hybris/common/hooks.c b/hybris/common/hooks.c
+--- a/hybris/common/hooks.c	2026-06-24 23:02:34.000000000 +0530
++++ b/hybris/common/hooks.c	2026-12-02 00:23:25.585230106 +0530
+@@ -923,7 +923,6 @@
+          * when it is destroyed and bionic code does not always follow this
+          * requirement. To prevent deadlocks reset the reference count of the
+          * condition variable. */
+-        realcond->__data.__wrefs = 0;
+         ret = pthread_cond_destroy(realcond);
+         free(realcond);
+     }
+@@ -1582,26 +1581,12 @@
+ 
+ static int _hybris_hook_fgetpos(FILE *fp, bionic_fpos_t *pos)
+ {
+-    TRACE_HOOK("fp %p pos %p", fp, pos);
+-
+-    fpos_t my_fpos;
+-    int ret = fgetpos(_get_actual_fp(fp), &my_fpos);
+-
+-    *pos = my_fpos.__pos;
+-
+-    return ret;
++	return fgetpos(fp, (fpos_t *)pos);
+ }
+ 
+ static int _hybris_hook_fgetpos64(FILE *fp, bionic_fpos64_t *pos)
+ {
+-    TRACE_HOOK("fp %p pos %p", fp, pos);
+-
+-    fpos64_t my_fpos;
+-    int ret = fgetpos64(_get_actual_fp(fp), &my_fpos);
+-
+-    *pos = my_fpos.__pos;
+-
+-    return ret;
++	return fgetpos(fp, (fpos_t *)pos);
+ }
+ 
+ static char* _hybris_hook_fgets(char *s, int n, FILE *fp)
+@@ -1697,24 +1682,12 @@
+ 
+ static int _hybris_hook_fsetpos(FILE *fp, const bionic_fpos_t *pos)
+ {
+-    TRACE_HOOK("fp %p pos %p", fp, pos);
+-
+-    fpos_t my_fpos;
+-    my_fpos.__pos = *pos;
+-    memset(&my_fpos.__state, 0, sizeof(mbstate_t));
+-
+-    return fsetpos(_get_actual_fp(fp), &my_fpos);
++	return fsetpos(fp, (const fpos_t *)pos);
+ }
+ 
+ static int _hybris_hook_fsetpos64(FILE *fp, const bionic_fpos64_t *pos)
+ {
+-    TRACE_HOOK("fp %p pos %p", fp, pos);
+-
+-    fpos64_t my_fpos;
+-    my_fpos.__pos = *pos;
+-    memset(&my_fpos.__state, 0, sizeof(mbstate_t));
+-
+-    return fsetpos64(_get_actual_fp(fp), &my_fpos);
++	return fsetpos(fp, (const fpos_t *)pos);
+ }
+ 
+ static long _hybris_hook_ftell(FILE *fp)
+@@ -2544,7 +2517,8 @@
+ {
+     TRACE_HOOK("errnum %d buf '%s' buf len %zu", errnum, buf, buf_len);
+ 
+-    return strerror_r(errnum, buf, buf_len);
++    if (strerror_r(errnum, buf, buf_len) != 0) buf[0] = 0;
++    return buf;
+ }
+ 
+ static int _hybris_hook_mprotect(void *addr, size_t len, int prot)
+@@ -2956,6 +2930,7 @@
+ }
+ 
+ // old property hooks for pre-android 8 approach
++#include "hooks_musl_extra.inc"
+ static struct _hook hooks_properties[] = {
+     HOOK_INDIRECT(property_get),
+     HOOK_INDIRECT(property_set),
+@@ -3538,6 +3513,7 @@
+     if (!sorted)
+     {
+         qsort(hooks_properties, HOOKS_SIZE(hooks_properties), sizeof(hooks_properties[0]), hook_cmp);
++        qsort(hooks_musl_extra, HOOKS_SIZE(hooks_musl_extra), sizeof(hooks_musl_extra[0]), hook_cmp);
+         qsort(hooks_common, HOOKS_SIZE(hooks_common), sizeof(hooks_common[0]), hook_cmp);
+         qsort(hooks_mm, HOOKS_SIZE(hooks_mm), sizeof(hooks_mm[0]), hook_cmp);
+         qsort(hooks_n, HOOKS_SIZE(hooks_n), sizeof(hooks_n[0]), hook_cmp);
+@@ -3566,6 +3542,7 @@
+     // The o linker is loaded when sdk_version >= 27 and exists.
+     if (!found && sdk_version < 27)
+         found = bsearch(&key, hooks_properties, HOOKS_SIZE(hooks_properties), sizeof(hooks_properties[0]), hook_cmp);
++        if (!found) found = bsearch(&key, hooks_musl_extra, HOOKS_SIZE(hooks_musl_extra), sizeof(hooks_musl_extra[0]), hook_cmp);
+ 
+     if (!found)
+         found = bsearch(&key, hooks_common, HOOKS_SIZE(hooks_common), sizeof(hooks_common[0]), hook_cmp);
+diff --git a/hybris/common/hooks_musl_extra.inc b/hybris/common/hooks_musl_extra.inc
+--- a/hybris/common/hooks_musl_extra.inc	1970-01-01 05:30:00.000000000 +0530
++++ b/hybris/common/hooks_musl_extra.inc	2026-12-02 00:23:25.589257816 +0530
+@@ -0,0 +1,280 @@
++
++/* hybris musl additions: shims for bionic-only symbols the Android 9 libs import */
++#include <ctype.h>
++#include <wctype.h>
++#include <wchar.h>
++#include <sys/stat.h>
++#include <sys/vfs.h>
++#include <sys/statfs.h>
++#include <sys/types.h>
++#include <sys/time.h>
++#include <sys/epoll.h>
++#include <sys/eventfd.h>
++#include <sys/mman.h>
++#include <sys/resource.h>
++#include <sys/ptrace.h>
++#include <sys/uio.h>
++#include <sys/wait.h>
++#include <netdb.h>
++#include <netinet/in.h>
++#include <semaphore.h>
++#include <sched.h>
++#include <time.h>
++#include <inttypes.h>
++#include <math.h>
++#include <stdint.h>
++void __stack_chk_fail(void);
++#include <stdarg.h>
++#include <stdio.h>
++#include <string.h>
++#include <stdlib.h>
++#include <unistd.h>
++#include <fcntl.h>
++#include <poll.h>
++#include <signal.h>
++#include <sys/socket.h>
++#include <sys/select.h>
++#include <sys/syscall.h>
++#include <pthread.h>
++#include <locale.h>
++#include <errno.h>
++static void *hm_memcpy_chk(void *d, const void *s, size_t n, size_t dl) { (void)dl; return memcpy(d, s, n); }
++static void *hm_memmove_chk(void *d, const void *s, size_t n, size_t dl) { (void)dl; return memmove(d, s, n); }
++static void *hm_memset_chk(void *d, int c, size_t n, size_t dl) { (void)dl; return memset(d, c, n); }
++static char *hm_strcpy_chk(char *d, const char *s, size_t dl) { (void)dl; return strcpy(d, s); }
++static char *hm_strcat_chk(char *d, const char *s, size_t dl) { (void)dl; return strcat(d, s); }
++static char *hm_strncpy_chk(char *d, const char *s, size_t n, size_t dl) { (void)dl; return strncpy(d, s, n); }
++static char *hm_strncpy_chk2(char *d, const char *s, size_t n, size_t dl, size_t sl) { (void)dl; (void)sl; return strncpy(d, s, n); }
++static char *hm_strncat_chk(char *d, const char *s, size_t n, size_t dl) { (void)dl; return strncat(d, s, n); }
++static size_t hm_strlcpy_chk(char *d, const char *s, size_t n, size_t dl) { (void)dl; size_t l = strlen(s); if (n) { size_t c = l >= n ? n - 1 : l; memcpy(d, s, c); d[c] = 0; } return l; }
++static size_t hm_strlen_chk(const char *s, size_t sl) { (void)sl; return strlen(s); }
++static char *hm_strchr_chk(const char *s, int c, size_t sl) { (void)sl; return strchr(s, c); }
++static char *hm_strrchr_chk(const char *s, int c, size_t sl) { (void)sl; return strrchr(s, c); }
++static int hm_vsprintf_chk(char *s, int f, size_t sl, const char *fmt, va_list ap) { (void)f; return vsnprintf(s, sl, fmt, ap); }
++static int hm_vsnprintf_chk(char *s, size_t n, int f, size_t sl, const char *fmt, va_list ap) { (void)f; (void)sl; return vsnprintf(s, n, fmt, ap); }
++static char *hm_fgets_chk(char *s, int n, FILE *f, size_t sl) { (void)sl; return fgets(s, n, f); }
++static size_t hm_fread_chk(void *p, size_t sz, size_t n, FILE *f, size_t pl) { (void)pl; return fread(p, sz, n, f); }
++static size_t hm_fwrite_chk(const void *p, size_t sz, size_t n, FILE *f, size_t pl) { (void)pl; return fwrite(p, sz, n, f); }
++static ssize_t hm_read_chk(int fd, void *b, size_t n, size_t bl) { (void)bl; return read(fd, b, n); }
++static ssize_t hm_write_chk(int fd, const void *b, size_t n, size_t bl) { (void)bl; return write(fd, b, n); }
++static ssize_t hm_pread_chk(int fd, void *b, size_t n, off_t o, size_t bl) { (void)bl; return pread(fd, b, n, o); }
++static ssize_t hm_recvfrom_chk(int fd, void *b, size_t n, size_t bl, int fl, struct sockaddr *a, socklen_t *al) { (void)bl; return recvfrom(fd, b, n, fl, a, al); }
++static int hm_poll_chk(struct pollfd *f, nfds_t n, int t, size_t fl) { (void)fl; return poll(f, n, t); }
++static int hm_FD_ISSET_chk(int fd, fd_set *s, size_t sl) { (void)sl; return FD_ISSET(fd, s); }
++static void hm_FD_SET_chk(int fd, fd_set *s, size_t sl) { (void)sl; FD_SET(fd, s); }
++static int hm_open_2(const char *p, int fl) { return open(p, fl); }
++static int hm_openat_2(int d, const char *p, int fl) { return openat(d, p, fl); }
++static void hm_assert(const char *file, int line, const char *msg) { fprintf(stderr, "%s:%d: assertion \"%s\" failed\n", file, line, msg); abort(); }
++static const char *hm_gnu_basename(const char *p) { const char *s = strrchr(p, '/'); return s ? s + 1 : p; }
++static int hm_register_atfork(void (*pre)(void), void (*par)(void), void (*chi)(void), void *dso) { (void)dso; return pthread_atfork(pre, par, chi); }
++static int hm_cxa_thread_atexit_impl(void (*f)(void *), void *o, void *d) { (void)f; (void)o; (void)d; return 0; }
++static unsigned hm_prop_area_serial(void) { return 0; }
++static void hm_prop_read_callback(const void *pi, void (*cb)(void *, const char *, const char *, unsigned), void *cookie) { (void)pi; (void)cb; (void)cookie; }
++static void hm_set_abort_message(const char *m) { if (m) fprintf(stderr, "abort: %s\n", m); }
++static const char *hm_getprogname(void) { return "hybris"; }
++static off_t hm_lseek64(int fd, off_t o, int w) { return lseek(fd, o, w); }
++static long long hm_strtoll_l(const char *s, char **e, int b, locale_t l) { (void)l; return strtoll(s, e, b); }
++static unsigned long long hm_strtoull_l(const char *s, char **e, int b, locale_t l) { (void)l; return strtoull(s, e, b); }
++static int hm_tgkill(int tg, int t, int sig) { return syscall(SYS_tgkill, tg, t, sig); }
++static unsigned long __stack_chk_guard_hybris = 0x595e9fbd94fda766UL;
++
++/* hybris musl additions: hooks for symbols the Android 9 libs import */
++static struct _hook hooks_musl_extra[] = {
++    HOOK_DIRECT_NO_DEBUG(__ctype_get_mb_cur_max),
++    HOOK_DIRECT_NO_DEBUG(__stack_chk_fail),
++    HOOK_DIRECT_NO_DEBUG(alarm),
++    HOOK_DIRECT_NO_DEBUG(atoi),
++    HOOK_DIRECT_NO_DEBUG(atol),
++    HOOK_DIRECT_NO_DEBUG(bind),
++    HOOK_DIRECT_NO_DEBUG(bsearch),
++    HOOK_DIRECT_NO_DEBUG(btowc),
++    HOOK_DIRECT_NO_DEBUG(chmod),
++    HOOK_DIRECT_NO_DEBUG(chown),
++    HOOK_DIRECT_NO_DEBUG(clock_gettime),
++    HOOK_DIRECT_NO_DEBUG(connect),
++    HOOK_DIRECT_NO_DEBUG(dup),
++    HOOK_DIRECT_NO_DEBUG(dup2),
++    HOOK_DIRECT_NO_DEBUG(epoll_create),
++    HOOK_DIRECT_NO_DEBUG(epoll_ctl),
++    HOOK_DIRECT_NO_DEBUG(epoll_wait),
++    HOOK_DIRECT_NO_DEBUG(eventfd),
++    HOOK_DIRECT_NO_DEBUG(exit),
++    HOOK_DIRECT_NO_DEBUG(fallocate),
++    HOOK_DIRECT_NO_DEBUG(fchmod),
++    HOOK_DIRECT_NO_DEBUG(fchown),
++    HOOK_DIRECT_NO_DEBUG(fcntl),
++    HOOK_DIRECT_NO_DEBUG(fstat),
++    HOOK_DIRECT_NO_DEBUG(fstatat),
++    HOOK_DIRECT_NO_DEBUG(fsync),
++    HOOK_DIRECT_NO_DEBUG(ftruncate),
++    HOOK_DIRECT_NO_DEBUG(gai_strerror),
++    HOOK_DIRECT_NO_DEBUG(getegid),
++    HOOK_DIRECT_NO_DEBUG(geteuid),
++    HOOK_DIRECT_NO_DEBUG(getgid),
++    HOOK_DIRECT_NO_DEBUG(getgroups),
++    HOOK_DIRECT_NO_DEBUG(getpagesize),
++    HOOK_DIRECT_NO_DEBUG(getpgid),
++    HOOK_DIRECT_NO_DEBUG(getpriority),
++    HOOK_DIRECT_NO_DEBUG(getrlimit),
++    HOOK_DIRECT_NO_DEBUG(getsockname),
++    HOOK_DIRECT_NO_DEBUG(getsockopt),
++    HOOK_DIRECT_NO_DEBUG(gettimeofday),
++    HOOK_DIRECT_NO_DEBUG(getuid),
++    HOOK_DIRECT_NO_DEBUG(gmtime_r),
++    HOOK_DIRECT_NO_DEBUG(ioctl),
++    HOOK_DIRECT_NO_DEBUG(isalnum),
++    HOOK_DIRECT_NO_DEBUG(isdigit_l),
++    HOOK_DIRECT_NO_DEBUG(islower),
++    HOOK_DIRECT_NO_DEBUG(islower_l),
++    HOOK_DIRECT_NO_DEBUG(isprint),
++    HOOK_DIRECT_NO_DEBUG(isspace),
++    HOOK_DIRECT_NO_DEBUG(isupper),
++    HOOK_DIRECT_NO_DEBUG(isupper_l),
++    HOOK_DIRECT_NO_DEBUG(iswalpha_l),
++    HOOK_DIRECT_NO_DEBUG(iswblank_l),
++    HOOK_DIRECT_NO_DEBUG(iswcntrl_l),
++    HOOK_DIRECT_NO_DEBUG(iswdigit_l),
++    HOOK_DIRECT_NO_DEBUG(iswlower_l),
++    HOOK_DIRECT_NO_DEBUG(iswprint_l),
++    HOOK_DIRECT_NO_DEBUG(iswpunct_l),
++    HOOK_DIRECT_NO_DEBUG(iswspace_l),
++    HOOK_DIRECT_NO_DEBUG(iswupper_l),
++    HOOK_DIRECT_NO_DEBUG(iswxdigit_l),
++    HOOK_DIRECT_NO_DEBUG(isxdigit),
++    HOOK_DIRECT_NO_DEBUG(isxdigit_l),
++    HOOK_DIRECT_NO_DEBUG(kill),
++    HOOK_DIRECT_NO_DEBUG(listen),
++    HOOK_DIRECT_NO_DEBUG(lroundf),
++    HOOK_DIRECT_NO_DEBUG(lseek),
++    HOOK_DIRECT_NO_DEBUG(lstat),
++    HOOK_DIRECT_NO_DEBUG(madvise),
++    HOOK_DIRECT_NO_DEBUG(mbrlen),
++    HOOK_DIRECT_NO_DEBUG(mbrtowc),
++    HOOK_DIRECT_NO_DEBUG(mbsnrtowcs),
++    HOOK_DIRECT_NO_DEBUG(mbsrtowcs),
++    HOOK_DIRECT_NO_DEBUG(mbtowc),
++    HOOK_DIRECT_NO_DEBUG(mkdir),
++    HOOK_DIRECT_NO_DEBUG(mkdirat),
++    HOOK_DIRECT_NO_DEBUG(mkdtemp),
++    HOOK_DIRECT_NO_DEBUG(mkstemp),
++    HOOK_DIRECT_NO_DEBUG(mktime),
++    HOOK_DIRECT_NO_DEBUG(nanosleep),
++    HOOK_DIRECT_NO_DEBUG(poll),
++    HOOK_DIRECT_NO_DEBUG(pread),
++    HOOK_DIRECT_NO_DEBUG(process_vm_readv),
++    HOOK_DIRECT_NO_DEBUG(ptrace),
++    HOOK_DIRECT_NO_DEBUG(putchar),
++    HOOK_DIRECT_NO_DEBUG(qsort),
++    HOOK_DIRECT_NO_DEBUG(raise),
++    HOOK_DIRECT_NO_DEBUG(read),
++    HOOK_DIRECT_NO_DEBUG(readlink),
++    HOOK_DIRECT_NO_DEBUG(realpath),
++    HOOK_DIRECT_NO_DEBUG(recvfrom),
++    HOOK_DIRECT_NO_DEBUG(recvmsg),
++    HOOK_DIRECT_NO_DEBUG(remove),
++    HOOK_DIRECT_NO_DEBUG(rename),
++    HOOK_DIRECT_NO_DEBUG(rmdir),
++    HOOK_DIRECT_NO_DEBUG(sched_getcpu),
++    HOOK_DIRECT_NO_DEBUG(sched_setaffinity),
++    HOOK_DIRECT_NO_DEBUG(sched_yield),
++    HOOK_DIRECT_NO_DEBUG(select),
++    HOOK_DIRECT_NO_DEBUG(sem_destroy),
++    HOOK_DIRECT_NO_DEBUG(sem_init),
++    HOOK_DIRECT_NO_DEBUG(sem_post),
++    HOOK_DIRECT_NO_DEBUG(sem_timedwait),
++    HOOK_DIRECT_NO_DEBUG(sem_wait),
++    HOOK_DIRECT_NO_DEBUG(sendmsg),
++    HOOK_DIRECT_NO_DEBUG(sendto),
++    HOOK_DIRECT_NO_DEBUG(setpriority),
++    HOOK_DIRECT_NO_DEBUG(setsockopt),
++    HOOK_DIRECT_NO_DEBUG(shutdown),
++    HOOK_DIRECT_NO_DEBUG(sleep),
++    HOOK_DIRECT_NO_DEBUG(socket),
++    HOOK_DIRECT_NO_DEBUG(stat),
++    HOOK_DIRECT_NO_DEBUG(statfs),
++    HOOK_DIRECT_NO_DEBUG(strcasestr),
++    HOOK_DIRECT_NO_DEBUG(strcoll_l),
++    HOOK_DIRECT_NO_DEBUG(strftime_l),
++    HOOK_DIRECT_NO_DEBUG(strptime),
++    HOOK_DIRECT_NO_DEBUG(strtod_l),
++    HOOK_DIRECT_NO_DEBUG(strtof),
++    HOOK_DIRECT_NO_DEBUG(strtof_l),
++    HOOK_DIRECT_NO_DEBUG(strtoimax),
++    HOOK_DIRECT_NO_DEBUG(strtold),
++    HOOK_DIRECT_NO_DEBUG(strtold_l),
++    HOOK_DIRECT_NO_DEBUG(strtoll),
++    HOOK_DIRECT_NO_DEBUG(strtoul),
++    HOOK_DIRECT_NO_DEBUG(strtoull),
++    HOOK_DIRECT_NO_DEBUG(strxfrm_l),
++    HOOK_DIRECT_NO_DEBUG(syscall),
++    HOOK_DIRECT_NO_DEBUG(time),
++    HOOK_DIRECT_NO_DEBUG(tolower),
++    HOOK_DIRECT_NO_DEBUG(tolower_l),
++    HOOK_DIRECT_NO_DEBUG(toupper),
++    HOOK_DIRECT_NO_DEBUG(toupper_l),
++    HOOK_DIRECT_NO_DEBUG(towlower_l),
++    HOOK_DIRECT_NO_DEBUG(towupper_l),
++    HOOK_DIRECT_NO_DEBUG(tzset),
++    HOOK_DIRECT_NO_DEBUG(unlink),
++    HOOK_DIRECT_NO_DEBUG(unsetenv),
++    HOOK_DIRECT_NO_DEBUG(usleep),
++    HOOK_DIRECT_NO_DEBUG(vprintf),
++    HOOK_DIRECT_NO_DEBUG(wcrtomb),
++    HOOK_DIRECT_NO_DEBUG(wcscoll_l),
++    HOOK_DIRECT_NO_DEBUG(wcslen),
++    HOOK_DIRECT_NO_DEBUG(wcsnrtombs),
++    HOOK_DIRECT_NO_DEBUG(wcstod),
++    HOOK_DIRECT_NO_DEBUG(wcstof),
++    HOOK_DIRECT_NO_DEBUG(wcstol),
++    HOOK_DIRECT_NO_DEBUG(wcstold),
++    HOOK_DIRECT_NO_DEBUG(wcstoll),
++    HOOK_DIRECT_NO_DEBUG(wcstoul),
++    HOOK_DIRECT_NO_DEBUG(wcstoull),
++    HOOK_DIRECT_NO_DEBUG(wcsxfrm_l),
++    HOOK_DIRECT_NO_DEBUG(wctob),
++    HOOK_DIRECT_NO_DEBUG(write),
++    {"stderr", &stderr, &stderr},
++    {"stdin", &stdin, &stdin},
++    {"stdout", &stdout, &stdout},
++    {"in6addr_any", (void *)&in6addr_any, (void *)&in6addr_any},
++    {"tzname", (void *)&tzname, (void *)&tzname},
++    {"__stack_chk_guard", (void *)&__stack_chk_guard_hybris, (void *)&__stack_chk_guard_hybris},
++    {"__memcpy_chk", hm_memcpy_chk, hm_memcpy_chk},
++    {"__memmove_chk", hm_memmove_chk, hm_memmove_chk},
++    {"__memset_chk", hm_memset_chk, hm_memset_chk},
++    {"__strcpy_chk", hm_strcpy_chk, hm_strcpy_chk},
++    {"__strcat_chk", hm_strcat_chk, hm_strcat_chk},
++    {"__strncpy_chk", hm_strncpy_chk, hm_strncpy_chk},
++    {"__strncpy_chk2", hm_strncpy_chk2, hm_strncpy_chk2},
++    {"__strncat_chk", hm_strncat_chk, hm_strncat_chk},
++    {"__strlcpy_chk", hm_strlcpy_chk, hm_strlcpy_chk},
++    {"__strlen_chk", hm_strlen_chk, hm_strlen_chk},
++    {"__strchr_chk", hm_strchr_chk, hm_strchr_chk},
++    {"__strrchr_chk", hm_strrchr_chk, hm_strrchr_chk},
++    {"__vsprintf_chk", hm_vsprintf_chk, hm_vsprintf_chk},
++    {"__vsnprintf_chk", hm_vsnprintf_chk, hm_vsnprintf_chk},
++    {"__fgets_chk", hm_fgets_chk, hm_fgets_chk},
++    {"__fread_chk", hm_fread_chk, hm_fread_chk},
++    {"__fwrite_chk", hm_fwrite_chk, hm_fwrite_chk},
++    {"__read_chk", hm_read_chk, hm_read_chk},
++    {"__write_chk", hm_write_chk, hm_write_chk},
++    {"__pread_chk", hm_pread_chk, hm_pread_chk},
++    {"__recvfrom_chk", hm_recvfrom_chk, hm_recvfrom_chk},
++    {"__poll_chk", hm_poll_chk, hm_poll_chk},
++    {"__FD_ISSET_chk", hm_FD_ISSET_chk, hm_FD_ISSET_chk},
++    {"__FD_SET_chk", hm_FD_SET_chk, hm_FD_SET_chk},
++    {"__open_2", hm_open_2, hm_open_2},
++    {"__openat_2", hm_openat_2, hm_openat_2},
++    {"__assert", hm_assert, hm_assert},
++    {"__gnu_basename", hm_gnu_basename, hm_gnu_basename},
++    {"__register_atfork", hm_register_atfork, hm_register_atfork},
++    {"__cxa_thread_atexit_impl", hm_cxa_thread_atexit_impl, hm_cxa_thread_atexit_impl},
++    {"__system_property_area_serial", hm_prop_area_serial, hm_prop_area_serial},
++    {"__system_property_read_callback", hm_prop_read_callback, hm_prop_read_callback},
++    {"android_set_abort_message", hm_set_abort_message, hm_set_abort_message},
++    {"getprogname", hm_getprogname, hm_getprogname},
++    {"lseek64", hm_lseek64, hm_lseek64},
++    {"strtoll_l", hm_strtoll_l, hm_strtoll_l},
++    {"strtoull_l", hm_strtoull_l, hm_strtoull_l},
++    {"tgkill", hm_tgkill, hm_tgkill},
++};
+diff --git a/hybris/common/Makefile.am b/hybris/common/Makefile.am
+--- a/hybris/common/Makefile.am	2026-06-24 23:02:34.000000000 +0530
++++ b/hybris/common/Makefile.am	2026-12-02 00:23:25.584857931 +0530
+@@ -25,7 +25,7 @@
+ SUBDIRS += q
+ endif
+ 
+-libhybris_common_la_SOURCES = \
++libhybris_common_la_SOURCES = musl_compat.c \
+ 	hooks.c \
+ 	hooks_shm.c \
+ 	strlcpy.c \
+diff --git a/hybris/common/musl_compat.c b/hybris/common/musl_compat.c
+--- a/hybris/common/musl_compat.c	1970-01-01 05:30:00.000000000 +0530
++++ b/hybris/common/musl_compat.c	2026-12-02 00:23:25.587992521 +0530
+@@ -0,0 +1,11 @@
++/* glibc fortify entry points libhybris exports to Android code; musl has none. */
++#include <stdarg.h>
++#include <stdio.h>
++int __vsprintf_chk(char *s, int flag, size_t slen, const char *fmt, va_list ap)
++{ (void)flag; return vsnprintf(s, slen, fmt, ap); }
++int __vsnprintf_chk(char *s, size_t maxlen, int flag, size_t slen, const char *fmt, va_list ap)
++{ (void)flag; (void)slen; return vsnprintf(s, maxlen, fmt, ap); }
++int __sprintf_chk(char *s, int flag, size_t slen, const char *fmt, ...)
++{ va_list ap; int r; (void)flag; va_start(ap, fmt); r = vsnprintf(s, slen, fmt, ap); va_end(ap); return r; }
++int __snprintf_chk(char *s, size_t maxlen, int flag, size_t slen, const char *fmt, ...)
++{ va_list ap; int r; (void)flag; (void)slen; va_start(ap, fmt); r = vsnprintf(s, maxlen, fmt, ap); va_end(ap); return r; }
+diff --git a/hybris/common/o/linker_soinfo.cpp b/hybris/common/o/linker_soinfo.cpp
+--- a/hybris/common/o/linker_soinfo.cpp	2026-06-24 23:02:34.000000000 +0530
++++ b/hybris/common/o/linker_soinfo.cpp	2026-12-02 00:23:25.585744244 +0530
+@@ -439,7 +439,13 @@
+         fprintf(stderr, "Could not initialize android system properties!\n");
+         abort();
+     }
+-    bionic___system_properties_init();
++    /* hybris: bionic's property area (/dev/__properties__) only exists on an
++     * Android host; all __system_property_* calls are hooked anyway, so skip
++     * the bionic init when the area is absent instead of faulting in it. */
++    if (access("/dev/__properties__", F_OK) == 0)
++      bionic___system_properties_init();
++    else
++      DEBUG("HYBRIS: no /dev/__properties__, skipping bionic property init\n");
+     constructors_called = true;
+     return;
+   }
+diff --git a/musl-android-headers/android/api-level.h b/musl-android-headers/android/api-level.h
+--- a/musl-android-headers/android/api-level.h	1970-01-01 05:30:00.000000000 +0530
++++ b/musl-android-headers/android/api-level.h	2026-12-02 00:23:25.598063215 +0530
+@@ -0,0 +1,3 @@
++#pragma once
++#define __ANDROID_API__ 28
++#define __ANDROID_API_FUTURE__ 10000
+diff --git a/musl-android-headers/android/dlext.h b/musl-android-headers/android/dlext.h
+--- a/musl-android-headers/android/dlext.h	1970-01-01 05:30:00.000000000 +0530
++++ b/musl-android-headers/android/dlext.h	2026-12-02 00:23:25.598505068 +0530
+@@ -0,0 +1,34 @@
++#pragma once
++#include <stdbool.h>
++#include <stdint.h>
++#include <sys/types.h>
++#ifdef __cplusplus
++extern "C" {
++#endif
++enum {
++  ANDROID_DLEXT_RESERVED_ADDRESS = 0x1,
++  ANDROID_DLEXT_RESERVED_ADDRESS_HINT = 0x2,
++  ANDROID_DLEXT_WRITE_RELRO = 0x4,
++  ANDROID_DLEXT_USE_RELRO = 0x8,
++  ANDROID_DLEXT_USE_LIBRARY_FD = 0x10,
++  ANDROID_DLEXT_USE_LIBRARY_FD_OFFSET = 0x20,
++  ANDROID_DLEXT_FORCE_LOAD = 0x40,
++  ANDROID_DLEXT_FORCE_FIXED_VADDR = 0x80,
++  ANDROID_DLEXT_LOAD_AT_FIXED_ADDRESS = 0x100,
++  ANDROID_DLEXT_USE_NAMESPACE = 0x200,
++  ANDROID_DLEXT_VALID_FLAG_BITS = 0x3ff,
++};
++struct android_namespace_t;
++typedef struct {
++  uint64_t flags;
++  void*   reserved_addr;
++  size_t  reserved_size;
++  int     relro_fd;
++  int     library_fd;
++  off64_t library_fd_offset;
++  struct android_namespace_t* library_namespace;
++} android_dlextinfo;
++void* android_dlopen_ext(const char* filename, int flag, const android_dlextinfo* extinfo);
++#ifdef __cplusplus
++}
++#endif
+diff --git a/musl-android-headers/android/versioning.h b/musl-android-headers/android/versioning.h
+--- a/musl-android-headers/android/versioning.h	1970-01-01 05:30:00.000000000 +0530
++++ b/musl-android-headers/android/versioning.h	2026-12-02 00:23:25.598723796 +0530
+@@ -0,0 +1,8 @@
++#pragma once
++#define __INTRODUCED_IN(api_level)
++#define __DEPRECATED_IN(api_level)
++#define __REMOVED_IN(api_level)
++#define __INTRODUCED_IN_32(api_level)
++#define __INTRODUCED_IN_64(api_level)
++#define __VERSIONER_NO_GUARD
++#define __VERSIONER_FORTIFY_INLINE
+diff --git a/musl-android-headers/android-config.h b/musl-android-headers/android-config.h
+--- a/musl-android-headers/android-config.h	1970-01-01 05:30:00.000000000 +0530
++++ b/musl-android-headers/android-config.h	2026-12-02 00:23:25.597086742 +0530
+@@ -0,0 +1,4 @@
++#ifndef ANDROID_CONFIG_H_
++#define ANDROID_CONFIG_H_
++#include <android-version.h>
++#endif
+diff --git a/musl-android-headers/android-headers.pc b/musl-android-headers/android-headers.pc
+--- a/musl-android-headers/android-headers.pc	1970-01-01 05:30:00.000000000 +0530
++++ b/musl-android-headers/android-headers.pc	2026-12-02 00:23:25.597315159 +0530
+@@ -0,0 +1,6 @@
++prefix=/home/test/android-headers
++includedir=/home/test/android-headers
++Name: android-headers
++Description: Android headers for libhybris
++Version: 9.0.0
++Cflags: -I/home/test/android-headers
+diff --git a/musl-android-headers/android-version.h b/musl-android-headers/android-version.h
+--- a/musl-android-headers/android-version.h	1970-01-01 05:30:00.000000000 +0530
++++ b/musl-android-headers/android-version.h	2026-12-02 00:23:25.597507150 +0530
+@@ -0,0 +1,8 @@
++#ifndef ANDROID_VERSION_H_
++#define ANDROID_VERSION_H_
++#define ANDROID_VERSION_MAJOR 9
++#define ANDROID_VERSION_MINOR 0
++#define ANDROID_VERSION_PATCH 0
++#define ANDROID_VERSION_PATCH2 0
++#define ANDROID_VERSION_PATCH3 0
++#endif
+diff --git a/musl-android-headers/cutils/native_handle.h b/musl-android-headers/cutils/native_handle.h
+--- a/musl-android-headers/cutils/native_handle.h	1970-01-01 05:30:00.000000000 +0530
++++ b/musl-android-headers/cutils/native_handle.h	2026-12-02 00:23:25.599160036 +0530
+@@ -0,0 +1,22 @@
++#pragma once
++#include <stdalign.h>
++#ifdef __cplusplus
++extern "C" {
++#endif
++#define NATIVE_HANDLE_MAX_FDS 1024
++#define NATIVE_HANDLE_MAX_INTS 1024
++typedef struct native_handle {
++    int version;
++    int numFds;
++    int numInts;
++    int data[0];
++} native_handle_t;
++typedef const native_handle_t* buffer_handle_t;
++int native_handle_close(const native_handle_t* h);
++native_handle_t* native_handle_init(char* storage, int numFds, int numInts);
++native_handle_t* native_handle_create(int numFds, int numInts);
++native_handle_t* native_handle_clone(const native_handle_t* handle);
++int native_handle_delete(native_handle_t* h);
++#ifdef __cplusplus
++}
++#endif
+diff --git a/musl-android-headers/hardware/hardware.h b/musl-android-headers/hardware/hardware.h
+--- a/musl-android-headers/hardware/hardware.h	1970-01-01 05:30:00.000000000 +0530
++++ b/musl-android-headers/hardware/hardware.h	2026-12-02 00:23:25.599692754 +0530
+@@ -0,0 +1,43 @@
++#pragma once
++#include <stdint.h>
++#include <sys/cdefs.h>
++#ifdef __cplusplus
++extern "C" {
++#endif
++#define HARDWARE_MODULE_TAG 0x484D4954 /* HMI TAG */
++#define HARDWARE_DEVICE_TAG 0x44455648 /* HDT */
++#define HARDWARE_MAKE_API_VERSION(maj,min) ((((maj) & 0xff) << 8) | ((min) & 0xff))
++#define HARDWARE_HAL_API_VERSION HARDWARE_MAKE_API_VERSION(1, 0)
++#define HARDWARE_MODULE_API_VERSION(maj,min) HARDWARE_MAKE_API_VERSION(maj,min)
++#define HARDWARE_DEVICE_API_VERSION(maj,min) HARDWARE_MAKE_API_VERSION(maj,min)
++struct hw_module_t;
++struct hw_module_methods_t;
++struct hw_device_t;
++typedef struct hw_module_t {
++    uint32_t tag;
++    uint16_t module_api_version;
++    uint16_t hal_api_version;
++    const char *id;
++    const char *name;
++    const char *author;
++    struct hw_module_methods_t* methods;
++    void* dso;
++    uint64_t reserved[32-7];
++} hw_module_t;
++typedef struct hw_module_methods_t {
++    int (*open)(const struct hw_module_t* module, const char* id, struct hw_device_t** device);
++} hw_module_methods_t;
++typedef struct hw_device_t {
++    uint32_t tag;
++    uint32_t version;
++    struct hw_module_t* module;
++    uint64_t reserved[12];
++    int (*close)(struct hw_device_t* device);
++} hw_device_t;
++#define HAL_MODULE_INFO_SYM HMI
++#define HAL_MODULE_INFO_SYM_AS_STR "HMI"
++int hw_get_module(const char *id, const struct hw_module_t **module);
++int hw_get_module_by_class(const char *class_id, const char *inst, const struct hw_module_t **module);
++#ifdef __cplusplus
++}
++#endif
+diff --git a/musl-android-headers/hybris-musl.h b/musl-android-headers/hybris-musl.h
+--- a/musl-android-headers/hybris-musl.h	1970-01-01 05:30:00.000000000 +0530
++++ b/musl-android-headers/hybris-musl.h	2026-12-02 00:23:25.600084075 +0530
+@@ -0,0 +1,45 @@
++#define _GNU_SOURCE 1
++/* force-included after the system headers: glibc functions musl keeps in other headers */
++#pragma once
++#include <string.h>
++#include <libgen.h>
++#include <errno.h>
++/* musl basename takes char*; bionic code passes const char* */
++#ifdef __cplusplus
++static inline const char *hybris_basename(const char *p) { const char *s = strrchr(p, (int)'/'); return s ? s + 1 : p; }
++#define basename(p) hybris_basename(p)
++#endif
++/* glibc-only stdio/alloc/thread functions libhybris hooks; musl aliases or stubs */
++#include <stdio.h>
++#include <stdlib.h>
++#include <dirent.h>
++#include <wchar.h>
++#include <pthread.h>
++#include <time.h>
++#ifndef __cplusplus
++typedef fpos_t fpos64_t;
++#define fopen64 fopen
++#define freopen64 freopen
++#define fseeko64 fseeko
++#define ftello64 ftello
++#define fgetpos64 fgetpos
++#define fsetpos64 fsetpos
++#define pvalloc valloc
++static inline wchar_t *wmempcpy(wchar_t *d, const wchar_t *s, size_t n) { return wmemcpy(d, s, n) + n; }
++struct mallinfo { int arena, ordblks, smblks, hblks, hblkhd, usmblks, fsmblks, uordblks, fordblks, keepcost; };
++static inline struct mallinfo mallinfo(void) { struct mallinfo m = {0}; return m; }
++extern char *program_invocation_name;
++static inline int scandirat(int dfd, const char *dir, struct dirent ***nl, int (*sel)(const struct dirent *), int (*cmp)(const struct dirent **, const struct dirent **)) { (void)dfd; return scandir(dir, nl, sel, cmp); }
++static inline int pthread_attr_setstackaddr(pthread_attr_t *a, void *addr) { (void)a; (void)addr; return 0; }
++static inline int pthread_attr_getstackaddr(const pthread_attr_t *a, void **addr) { (void)a; *addr = NULL; return 0; }
++static inline int pthread_rwlockattr_setkind_np(pthread_rwlockattr_t *a, int k) { (void)a; (void)k; return 0; }
++static inline int pthread_rwlockattr_getkind_np(const pthread_rwlockattr_t *a, int *k) { (void)a; *k = 0; return 0; }
++static inline int pthread_cond_clockwait(pthread_cond_t *c, pthread_mutex_t *m, clockid_t clk, const struct timespec *t) { (void)clk; return pthread_cond_timedwait(c, m, t); }
++#endif
++#ifndef __cplusplus
++#include <locale.h>
++#ifndef pthread_setname_np
++int pthread_setname_np(pthread_t, const char *);
++#endif
++int pthread_getattr_np(pthread_t, pthread_attr_t *);
++#endif
+diff --git a/musl-android-headers/sys/cdefs.h b/musl-android-headers/sys/cdefs.h
+--- a/musl-android-headers/sys/cdefs.h	1970-01-01 05:30:00.000000000 +0530
++++ b/musl-android-headers/sys/cdefs.h	2026-12-02 00:23:25.600420810 +0530
+@@ -0,0 +1,37 @@
++/* glibc-only header libhybris expects; musl has none. The macros it uses,
++ * plus the glibc-isms musl lacks (defined without pulling sys/types.h,
++ * which collides with musl bits/stat.h when force-included). */
++#pragma once
++#ifdef __cplusplus
++#define __BEGIN_DECLS extern "C" {
++#define __END_DECLS }
++#else
++#define __BEGIN_DECLS
++#define __END_DECLS
++#endif
++#define __CONCAT(x,y) x ## y
++#define __STRING(x) #x
++#define __P(args) args
++#define __THROW
++#define __nonnull(params)
++#define __wur
++#define __attribute_malloc__
++#define __packed __attribute__((__packed__))
++#define __INTRODUCED_IN(x)
++#ifndef __BIONIC_FORTIFY
++#define __BIONIC_FORTIFY 0
++#endif
++typedef long off64_t;
++#define mmap64 mmap
++#define pread64 pread
++#define lseek64 lseek
++#define ftruncate64 ftruncate
++#ifndef R_AARCH64_IRELATIVE
++#define R_AARCH64_IRELATIVE 1032
++#endif
++#ifndef PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP
++#define PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP {{{1}}}
++#endif
++#ifndef TEMP_FAILURE_RETRY
++#define TEMP_FAILURE_RETRY(exp) ({ long int _rc; do _rc = (long int)(exp); while (_rc == -1 && errno == EINTR); _rc; })
++#endif

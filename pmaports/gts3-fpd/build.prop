@@ -1,0 +1,10 @@
+# Android properties for Samsung's fingerprint HAL (read through libhybris)
+ro.build.type=user
+ro.build.version.sdk=28
+ro.product.model=SM-T820
+ro.hardware.chipname=MSM8996
+# the HAL takes its token key from Samsung's keymaster (skeymast), the one
+# that signs gatekeeper.mdfpp's tokens
+ro.hardware.keystore=mdfpp
+ro.hardware.gatekeeper=mdfpp
+vendor.sys.listeners.registered=true
