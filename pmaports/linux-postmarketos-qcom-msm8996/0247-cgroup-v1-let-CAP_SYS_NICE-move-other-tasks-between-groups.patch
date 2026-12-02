@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: psigod <psigod@example.com>
+Date: Wed, 2 Dec 2026 19:00:00 +0530
+Subject: [PATCH] cgroup-v1: let CAP_SYS_NICE move other tasks between
+ groups
+
+The Android Common Kernel's "CHROMIUM: cgroups: relax permissions on
+moving tasks between cgroups" (Dmitry Torokhov, Chromium OS; not
+upstream). Android's system_server (not root, but with CAP_SYS_NICE)
+moves app threads between the cpuset and cpuctl groups (top-app,
+foreground, background, restricted) as apps come and go; without this
+every move fails with EACCES (libprocessgroup: "AddTidToCgroup failed
+... Permission denied") and all apps compete for every core with the
+same weight, the foreground app included.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ kernel/cgroup/cgroup-v1.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/kernel/cgroup/cgroup-v1.c b/kernel/cgroup/cgroup-v1.c
+--- a/kernel/cgroup/cgroup-v1.c
++++ b/kernel/cgroup/cgroup-v1.c
+@@ -523,7 +523,8 @@ static ssize_t __cgroup1_procs_write(struct kernfs_open_file *of,
+ 	tcred = get_task_cred(task);
+ 	if (!uid_eq(cred->euid, GLOBAL_ROOT_UID) &&
+ 	    !uid_eq(cred->euid, tcred->uid) &&
+-	    !uid_eq(cred->euid, tcred->suid))
++	    !uid_eq(cred->euid, tcred->suid) &&
++	    !ns_capable(tcred->user_ns, CAP_SYS_NICE))
+ 		ret = -EACCES;
+ 	put_cred(tcred);
+ 	if (ret)
+-- 
+2.43.0
+

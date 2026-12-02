@@ -3,7 +3,7 @@ maintainer="Yassine Oudjana (Tooniis) <y.oudjana@protonmail.com>"
 _flavor="postmarketos-qcom-msm8996"
 pkgname=linux-$_flavor
 pkgver=7.3.1
-pkgrel=28
+pkgrel=29
 pkgdesc="Kernel close to mainline with extra patches for Qualcomm MSM8996 devices"
 arch="aarch64"
 _carch="arm64"
@@ -292,6 +292,7 @@ source="
 	0244-kernel-configs-gts3-android-what-Android-16-s-kernels-have.patch
 	0245-usb-dwc3-gadget-keep-the-system-awake-while-a-host-is-connected.patch
 	0246-mm-memfd-label-memfds-like-ashmem-for-Android-16-s-policy.patch
+	0247-cgroup-v1-let-CAP_SYS_NICE-move-other-tasks-between-groups.patch
 "
 builddir="$srcdir/linux-$pkgver"
 
@@ -589,4 +590,5 @@ e535acf20eb5c4c53432c98a53d6dc047e3e3cb4265e7f7edad3bf52110651756b06e26abf1bef74
 2de61343cf75b917b2122aefbb7e1042ba5300c8241aa77559fceafab3345dd80e115304ae9546c8a7669e128d8bb704a661c140250d36d757ed4b7c5683b602  0244-kernel-configs-gts3-android-what-Android-16-s-kernels-have.patch
 b1a65fb53d2882c13a862cb7d3817af37fe49d4485fe6aff43d40baf42484edbbe4d36505e8e17dd74aaccbd17135ae5a82e8e372922fcc6e4b1be591f48e304  0245-usb-dwc3-gadget-keep-the-system-awake-while-a-host-is-connected.patch
 f8079077258e0e176f7d0020bd840be01ba53fcbaeb22461068cb333ebd779b0197abce4abe31eff3e93db7f4ab0ed2ce4413ce29743108d22bc3c3f1c4be231  0246-mm-memfd-label-memfds-like-ashmem-for-Android-16-s-policy.patch
+72cb88483757a603fe0b82519faed3c806f7101ba0799808a4c15feaacb71940379258c0f242ba72aa92f328910527c1e516ea5906a899f9187b3cc8a0040c70  0247-cgroup-v1-let-CAP_SYS_NICE-move-other-tasks-between-groups.patch
 "
