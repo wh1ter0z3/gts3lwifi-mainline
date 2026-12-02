@@ -602,6 +602,33 @@ A="$A androidboot.gsi.usb=$USB"
 case "$DISK" in
 mmcblk1*) [ $PARTS = 1 ] && [ -f $N/vendor/etc/fstab.gts3sd ] && A="$A androidboot.fstab_suffix=gts3sd" ;;
 esac
+# The Wi-Fi country, as the stock firmware had it: from the tablet's sales code
+# (CSC) in efs. Without one Android stays in the world domain (5 GHz passive
+# scanning only); the access points around rarely agree on one. Unknown
+# codes: nothing (wificountrycode is only the default; Android may refine it)
+csc_country() {
+	case "$1" in
+	XAR|ATT|TMB|VZW|SPR|USC|XAA|TMK|AIO) echo US ;; XAC|BMC|TLS|RWC|VMC) echo CA ;;
+	TFG|TCE|IUS) echo MX ;; ZTO|ZTA|ZVV|ZTM) echo BR ;; CHO) echo CL ;; ARO|CTI|UFN) echo AR ;;
+	COO|COM) echo CO ;; PET|PEO) echo PE ;; BTU|XEU|EVR|VOD) echo GB ;; DBT|DTM) echo DE ;;
+	XEF|SFR|FTM|BOG) echo FR ;; ITV|TIM|HUI|OMN) echo IT ;; PHE|ATL|XEC|AMN) echo ES ;;
+	TPH|TMN) echo PT ;; PHN) echo NL ;; LUX) echo LU ;; AUT) echo CH ;; ATO|DRE|MAX) echo AT ;;
+	NEE) echo SE ;; XEO|PLS|IDE|PRT) echo PL ;; XEZ|ETL) echo CZ ;; ORX) echo SK ;; XEH) echo HU ;;
+	ROM|CNX) echo RO ;; BGL) echo BG ;; CRO|TWO) echo HR ;; SIO) echo SI ;; SEE) echo RS ;;
+	EUX) echo DE ;; ILO|PCL|PTR|CEL) echo IL ;; TUR|KVK) echo TR ;; SER|CAU) echo RU ;;
+	SEK|SKZ) echo UA ;; XSG|MID|ACR) echo AE ;; KSA) echo SA ;; EGY) echo EG ;; XFE|XFA|XFV|XFM) echo ZA ;;
+	INS|INU) echo IN ;; XSA|OPS|TEL|VAU) echo AU ;; XNZ|NZC) echo NZ ;; XTC|XTE|GLB|SMA) echo PH ;;
+	XME) echo MY ;; XSP|SIN) echo SG ;; THL|THE) echo TH ;; XXV) echo VN ;; XID) echo ID ;;
+	KOO|SKC|KTC|LUC|KOC) echo KR ;; CHC|CHN|CHM|CHU|CTC) echo CN ;; TGY) echo HK ;; BRI) echo TW ;;
+	DCM|KDI|SBM|XJP) echo JP ;; PAK) echo PK ;; BNG) echo BD ;; SLK) echo LK ;; NPL) echo NP ;;
+	esac
+}
+CSC=$(tr -dc 'A-Z0-9' < ${FP:-/nonexistent}/efs/imei/mps_code.dat 2>/dev/null) || CSC=
+WCC=$(csc_country "$CSC")
+# ... unless postmarketOS (dual boot) has the country its user chose at setup
+NCC=$(sed -n 's/.*ieee80211_regdom=\([A-Z][A-Z]\).*/\1/p' /pmos/etc/modprobe.d/cfg80211-regdom.conf 2>/dev/null)
+[ -n "$NCC" ] && WCC=$NCC
+[ -n "$WCC" ] && A="$A androidboot.wificountrycode=$WCC" && log "Wi-Fi country $WCC (CSC ${CSC:-none})"
 # (Android's init gives it /proc/cmdline's label at early-init: see init.rc)
 C=/tmp/cmdline
 printf '%s %s\n' "$(cat /proc/cmdline)" "$A" > $C
