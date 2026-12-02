@@ -597,6 +597,11 @@ A="$A androidboot.init_fatal_reboot_target=gsi-fatal androidboot.verifiedbootsta
 [ $FIRSTBOOT = 0 ] || A="$A androidboot.gsi.firstboot=1"
 # Who owns USB: our vendor sets up Android's gadget only for "android"
 A="$A androidboot.gsi.usb=$USB"
+# Android on the microSD card: the card is its own disk, not storage for vold
+# (which ran e2fsck on the mounted partitions): the vendor's fstab without it
+case "$DISK" in
+mmcblk1*) [ $PARTS = 1 ] && [ -f $N/vendor/etc/fstab.gts3sd ] && A="$A androidboot.fstab_suffix=gts3sd" ;;
+esac
 # (Android's init gives it /proc/cmdline's label at early-init: see init.rc)
 C=/tmp/cmdline
 printf '%s %s\n' "$(cat /proc/cmdline)" "$A" > $C
@@ -784,14 +789,16 @@ mkdir -p $D/gsi
 # The system's own init.rc, a copy over the read-only file, for what only
 # init itself may do under an enforcing policy (vendor init may not):
 # - No ashmem in mainline Linux: Android needs sys.use_memfd=true, and init.rc
-#   sets it false (system_server dies on "Failed to create ashmem")
+#   sets it false (system_server dies on "Failed to create ashmem"); Android
+#   16 QPR2's (LineageOS 23.2's) doesn't set it at all, and the vendor's
+#   init may not (sys.*): set it first thing
 # - our /proc/cmdline was made before the policy was loaded, so it has the
 #   ramdisk's label: relabel it first thing (the vendor's file_contexts) so
 #   its readers (misctrl, kcmdlinectrl, ...) may read it
 R=$N/system/etc/init/hw/init.rc
-if grep -q "setprop sys.use_memfd false" $R 2>/dev/null; then
+if grep -q "^on early-init$" $R 2>/dev/null; then
 	sed 's/setprop sys.use_memfd false/setprop sys.use_memfd true/
-		s/^on early-init$/&\n    restorecon \/proc\/cmdline/' $R > $D/gsi/init.rc &&
+		s/^on early-init$/&\n    setprop sys.use_memfd true\n    restorecon \/proc\/cmdline/' $R > $D/gsi/init.rc &&
 		mount --bind $D/gsi/init.rc $R && log "init.rc: sys.use_memfd true, cmdline relabelled"
 fi
 cat > $D/gsi/modprobe <<EOT
