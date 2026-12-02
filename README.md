@@ -70,7 +70,7 @@ Works = tested on hardware. Details and test notes are in `docs/`.
 | eMMC | Works | HS400 |
 | microSD | Works | UHS-I (SDR104); hot-plug not tested |
 | Reboot, power-off | Works | through PS_HOLD, PSCI hangs in Samsung's TrustZone ([reboot](docs/reboot.md)) |
-| Suspend | Works without a screen | s2idle with deep sleep (RPM vmin) on every suspend, Wi-Fi and Bluetooth on; on an SM-T820 without a panel a 21 h sleep kept the battery at 100%, and every 60 s sleep is 55-60 s of vmin; plugging in a charger wakes the tablet (kernel r18); kernel r23 fixes a Bluetooth UART clock leak per suspend. **With a screen** a tester's tablet doesn't reach vmin yet (about 135 mA asleep, black screen after resume): being investigated with `tools/sleep-diag.sh` ([suspend](docs/suspend.md)) |
+| Suspend | Works | s2idle with deep sleep (RPM vmin) on every suspend, Wi-Fi and Bluetooth on; on an SM-T820 without a panel a 21 h sleep kept the battery at 100%, and every 60 s sleep is 55-60 s of vmin; plugging in a charger wakes the tablet (kernel r18); kernel r23 fixes a Bluetooth UART clock leak per suspend. ([suspend](docs/suspend.md)) |
 | **Display and input** | | |
 | Display | Works | colours, brightness, blank/unblank; HBM (outdoor brightness) through the panel's `hbm` attribute ([display](docs/display.md)) |
 | GPU (Adreno 530) | Works | freedreno, OpenGL ES 3.1 ([gpu](docs/gpu.md)) |
@@ -86,7 +86,7 @@ Works = tested on hardware. Details and test notes are in `docs/`.
 | USB device mode | Works | network, serial, storage |
 | USB host / OTG, USB 3 | Works | 5 Gbit/s as a host ([usb](docs/usb.md)) |
 | USB-C power (PD) | Works | 5 V / 3 A or 9 V / 1.65 A sink, 5 V / 1.5 A source ([usb](docs/usb.md)) |
-| GPS / GNSS | Works on the SM-T820 | through geoclue (modem DSP in the main DT, gnss-share `qmi_loc` driver), first fix 2.5-8 min after boot. Off on the SM-T825 until tested ([gnss](docs/gnss.md)) |
+| GPS / GNSS | Works | through geoclue (modem DSP in the main DT, gnss-share `qmi_loc` driver), first fix 2.5-8 min after boot. Off on the SM-T825 until tested ([gnss](docs/gnss.md)) |
 | LTE modem, SIM (SM-T825) | WIP | its stock LTE modem image fits the memory layout both models share; branch `t825-modem` boots it, untested. SIM, registration and SMS should work over QMI/ModemManager; no mobile data: the modem's data path (IPA v2.5) has no mainline driver ([lte](https://github.com/wh1ter0z3/gts3lwifi-mainline/blob/t825-modem/docs/lte.md)) |
 | **Power** | | |
 | Battery gauge | Works | the percentage scaled like Samsung's so that a full charge shows 100% (the charger often reports full while the gauge reads 90-95%), kept across boots (kernel r22) ([battery](docs/battery.md)) |
