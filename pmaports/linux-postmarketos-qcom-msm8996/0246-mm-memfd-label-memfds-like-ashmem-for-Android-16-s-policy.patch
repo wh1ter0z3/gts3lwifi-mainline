@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: psigod <psigod@example.com>
+Date: Wed, 2 Dec 2026 15:40:00 +0530
+Subject: [PATCH] mm: memfd: label memfds like ashmem for Android 16's policy
+
+With no ashmem driver, all of Android's shared memory regions are memfds
+(the memfd ashmem shim, 0202): fast message queues between apps and the
+camera service, AudioFlinger's and SoundPool's buffers, codec pools. A
+memfd carries its creator's <domain>_tmpfs label, which the process it is
+handed to may not use, so under an enforcing policy the camera app could
+not use cameraserver's queues and system_server none of audioserver's
+buffers. Android 16's policy has the type meant for these,
+ashmem_compat_memfd, which every domain may use like an ashmem region.
+
+Give memfds that label when the loaded policy has the type. Without a
+policy (postmarketOS) or without the type, SELinux refuses the label and
+nothing changes. ART's JIT code caches ("jit-" names) are mapped
+executable, which that type does not allow, and keep their usual label.
+
+Signed-off-by: psigod <psigod@example.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+diff --git a/mm/memfd.c b/mm/memfd.c
+--- a/mm/memfd.c
++++ b/mm/memfd.c
+@@ -18,6 +18,8 @@
+ #include <linux/shmem_fs.h>
+ #include <linux/memfd.h>
+ #include <linux/pid_namespace.h>
++#include <linux/security.h>
++#include <linux/xattr.h>
+ #include <uapi/linux/memfd.h>
+ #include "internal.h"
+ #include "swap.h"
+@@ -453,6 +455,30 @@
+ 	return ERR_PTR(error);
+ }
+ 
++#ifdef CONFIG_MEMFD_ASHMEM_SHIM
++/*
++ * Android 16's policy has a type for the memfds that stand in for ashmem,
++ * ashmem_compat_memfd: every domain may read, write and map one, as with an
++ * ashmem region. Without ashmem every shared memory region is a memfd (the
++ * fast message queues of HALs, AudioFlinger's and the camera's buffers), and
++ * it would otherwise carry its creator's tmpfs label, which the processes it
++ * is handed to may not use. Give memfds that label once a policy that has
++ * the type is loaded (with no policy, or without the type, the kernel
++ * refuses it and nothing changes), except ART's JIT code caches, which are
++ * mapped executable and keep their usual label.
++ */
++static void memfd_ashmem_label(struct inode *inode, const char *name)
++{
++	static const char ctx[] = "u:object_r:ashmem_compat_memfd:s0";
++
++	if (!strncmp(name, MFD_NAME_PREFIX "jit-", MFD_NAME_PREFIX_LEN + 4))
++		return;
++	security_inode_setsecurity(inode, XATTR_SELINUX_SUFFIX, ctx, sizeof(ctx) - 1, 0);
++}
++#else
++static inline void memfd_ashmem_label(struct inode *inode, const char *name) { }
++#endif
++
+ struct file *memfd_alloc_file(const char *name, unsigned int flags)
+ {
+ 	unsigned int *file_seals;
+@@ -479,6 +505,7 @@
+ 		file = ERR_PTR(err);
+ 		return file;
+ 	}
++	memfd_ashmem_label(inode, name);
+ 
+ 	file->f_mode |= FMODE_LSEEK | FMODE_PREAD | FMODE_PWRITE;
+ 	file->f_flags |= O_LARGEFILE;
+-- 
+2.43.0
+

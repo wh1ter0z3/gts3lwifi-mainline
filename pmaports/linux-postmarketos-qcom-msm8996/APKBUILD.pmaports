@@ -3,7 +3,7 @@ maintainer="Yassine Oudjana (Tooniis) <y.oudjana@protonmail.com>"
 _flavor="postmarketos-qcom-msm8996"
 pkgname=linux-$_flavor
 pkgver=7.3.1
-pkgrel=25
+pkgrel=28
 pkgdesc="Kernel close to mainline with extra patches for Qualcomm MSM8996 devices"
 arch="aarch64"
 _carch="arm64"
@@ -289,6 +289,9 @@ source="
 	0241-tty-serial-msm-Disable-the-interface-clock-on-shutdown.patch
 	0242-firmware-qcom-qseecom-dev-load-cmnlib64-for-64-bit-apps.patch
 	0243-firmware-qcom-qseecom-dev-commands-with-DMA-BUF-addresses.patch
+	0244-kernel-configs-gts3-android-what-Android-16-s-kernels-have.patch
+	0245-usb-dwc3-gadget-keep-the-system-awake-while-a-host-is-connected.patch
+	0246-mm-memfd-label-memfds-like-ashmem-for-Android-16-s-policy.patch
 "
 builddir="$srcdir/linux-$pkgver"
 
@@ -583,4 +586,7 @@ f209ca349509263d9a192a18e04d900dfbf89655eeea0385aba1e06f967116f631a7aec78d64e017
 e535acf20eb5c4c53432c98a53d6dc047e3e3cb4265e7f7edad3bf52110651756b06e26abf1bef74b47f910b1b774cad8f746ab772bb7f4824e9327ed2945c3e  0241-tty-serial-msm-Disable-the-interface-clock-on-shutdown.patch
 005bde3374bc5b6ed46a962c6d66a0f747a8b23dd30c7c382f52dbfbf5285a421b880a6d12f01b1b7aff5bbd30a37703a18e465b991ce9b9439f9a49ddeef915  0242-firmware-qcom-qseecom-dev-load-cmnlib64-for-64-bit-apps.patch
 375f6458565a0d0c6268559c05ff1a061403d899a4c07b346c7418e82e6ffcea87452a8453cb054cf86bdbc7bdd6373c5132120f9d3173a1d5918e262eeb5eaf  0243-firmware-qcom-qseecom-dev-commands-with-DMA-BUF-addresses.patch
+2de61343cf75b917b2122aefbb7e1042ba5300c8241aa77559fceafab3345dd80e115304ae9546c8a7669e128d8bb704a661c140250d36d757ed4b7c5683b602  0244-kernel-configs-gts3-android-what-Android-16-s-kernels-have.patch
+b1a65fb53d2882c13a862cb7d3817af37fe49d4485fe6aff43d40baf42484edbbe4d36505e8e17dd74aaccbd17135ae5a82e8e372922fcc6e4b1be591f48e304  0245-usb-dwc3-gadget-keep-the-system-awake-while-a-host-is-connected.patch
+f8079077258e0e176f7d0020bd840be01ba53fcbaeb22461068cb333ebd779b0197abce4abe31eff3e93db7f4ab0ed2ce4413ce29743108d22bc3c3f1c4be231  0246-mm-memfd-label-memfds-like-ashmem-for-Android-16-s-policy.patch
 "

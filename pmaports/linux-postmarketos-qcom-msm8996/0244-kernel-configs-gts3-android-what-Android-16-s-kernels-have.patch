@@ -1,0 +1,97 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: psigod <psigod@example.com>
+Date: Wed, 2 Dec 2026 13:40:00 +0530
+Subject: [PATCH] kernel/configs: gts3-android: what Android 16's own kernels
+ have
+
+Compared with android-base.config and android-base-conditional.xml of
+Android 16 (kernel/configs b/android-6.12), on a LineageOS 23.2 GSI:
+
+- AF_VSOCK: the GSI's product build.prop points perfetto's traced at a
+  vsock relay port; without the address family traced fails to start
+  and init restarts it every 5 s.
+- Multi-gen LRU (Android's default reclaim) and named anonymous
+  mappings (dumpsys meminfo, ART).
+- Emulation of the deprecated ARMv7 instructions for 32-bit apps.
+- The hardening android-base.config requires.
+- netd, tethering and VPN pieces: rpfilter, the security and arp tables,
+  conntrack events and helpers, traffic shaping (htb, tbf, u32,
+  matchall, police, ifb), IPsec VTI, IPcomp and the XCBC and
+  ChaCha20-Poly1305 ciphers. Modules; the vendor loads them.
+
+Left out: what only the Android Common Kernel has (ashmem, cpufreq
+times, uid_sys_stats, dm-default-key), the software PAN (its cost on
+every user access, the Kryo cores have no hardware PAN) and the static
+usermode helper (postmarketOS loads modules through it).
+
+Signed-off-by: psigod <psigod@example.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ kernel/configs/gts3-android.config | 57 ++++++++++++++++++++++++++++++
+ 1 file changed, 57 insertions(+)
+
+diff --git a/kernel/configs/gts3-android.config b/kernel/configs/gts3-android.config
+index 0bba281..771c2e3 100644
+--- a/kernel/configs/gts3-android.config
++++ b/kernel/configs/gts3-android.config
+@@ -135,3 +135,60 @@ CONFIG_DRM_VKMS=m
+ # wake-up timer for system power collapse; it probes only where the device
+ # tree has an MPM node
+ CONFIG_QCOM_MPM=y
++
++# What Android 16's own kernels (GKI, android-base.config) have and the
++# fragment above missed
++# - perfetto's traced listens on a vsock relay port (the GSI's product
++#   build.prop sets traced.relay_producer_port=vsock://-1:2010); without
++#   AF_VSOCK it fails to start and init restarts it every 5 s
++CONFIG_VSOCKETS=y
++# - memory: multi-gen LRU (Android's default reclaim), named anonymous
++#   mappings for dumpsys meminfo and ART
++CONFIG_LRU_GEN=y
++CONFIG_LRU_GEN_ENABLED=y
++CONFIG_ANON_VMA_NAME=y
++# - 32-bit apps built for ARMv7 (SWP, SETEND, CP15 barriers)
++CONFIG_ARMV8_DEPRECATED=y
++CONFIG_SWP_EMULATION=y
++CONFIG_CP15_BARRIER_EMULATION=y
++CONFIG_SETEND_EMULATION=y
++# - hardening android-base.config requires
++CONFIG_HARDENED_USERCOPY=y
++CONFIG_INIT_STACK_ALL_ZERO=y
++CONFIG_BPF_JIT_ALWAYS_ON=y
++CONFIG_BUG_ON_DATA_CORRUPTION=y
++CONFIG_KFENCE=y
++# - netd, tethering and VPNs: reverse-path filter, SELinux packet labels,
++#   conntrack events and helpers, traffic shaping, IPsec VTI and ciphers
++#   (modules: the vendor's modules.load lists them)
++CONFIG_IP_NF_MATCH_RPFILTER=m
++CONFIG_IP6_NF_MATCH_RPFILTER=m
++CONFIG_IP_NF_SECURITY=m
++CONFIG_IP6_NF_SECURITY=m
++CONFIG_IP_NF_TARGET_NETMAP=m
++CONFIG_IP_NF_ARPTABLES=m
++CONFIG_IP_NF_ARPFILTER=m
++CONFIG_IP_NF_ARP_MANGLE=m
++CONFIG_NETFILTER_XT_TARGET_CONNSECMARK=m
++CONFIG_NF_CONNTRACK_EVENTS=y
++CONFIG_NF_CONNTRACK_AMANDA=m
++CONFIG_NF_CONNTRACK_H323=m
++CONFIG_NF_CONNTRACK_IRC=m
++CONFIG_NF_CONNTRACK_NETBIOS_NS=m
++CONFIG_NF_CONNTRACK_SANE=m
++CONFIG_NET_SCH_HTB=m
++CONFIG_NET_SCH_TBF=m
++CONFIG_NET_CLS_U32=m
++CONFIG_NET_CLS_MATCHALL=m
++CONFIG_NET_EMATCH=y
++CONFIG_NET_EMATCH_U32=m
++CONFIG_NET_ACT_POLICE=m
++CONFIG_NET_ACT_MIRRED=m
++CONFIG_IFB=m
++CONFIG_NET_IPVTI=m
++CONFIG_IPV6_VTI=m
++CONFIG_NET_IPGRE_DEMUX=m
++CONFIG_INET6_IPCOMP=m
++CONFIG_IPV6_MIP6=m
++CONFIG_CRYPTO_XCBC=m
++CONFIG_CRYPTO_CHACHA20POLY1305=m
