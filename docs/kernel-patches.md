@@ -230,7 +230,7 @@ The board itself. Goes upstream as one DTS once the bindings from B are in.
 - `0235` arm64: dts: qcom: gts3lwifi: Bluetooth holds the Rome 3.3 V
 - `0236` arm64: dts: qcom: gts3lwifi: Wake-up sources in deep sleep
 
-## D. Local only: debug aids, downstream ABIs, Android (19)
+## D. Local only: debug aids, downstream ABIs, Android (23)
 
 Not for mainline as they are: bring-up aids, the downstream QSEECOM ABI (upstream's qseecom framework differs), Android-only kernel features and our Android kernel config, the fingerprint control driver for the downstream HAL.
 
@@ -250,7 +250,7 @@ Not for mainline as they are: bring-up aids, the downstream QSEECOM ABI (upstrea
 - `0194` input: misc: egis-et5xx-ctrl: create the fingerprint
 - `0195` input: misc: egis-et5xx-ctrl: report the sensor type
 
-### Android kernel features and config (9)
+### Android kernel features and config (13)
 
 - `0198` kernel/configs: gts3-android.config: what Android
 - `0199` fs: Keep PID 1's previous fs_struct while its threads
@@ -261,6 +261,10 @@ Not for mainline as they are: bring-up aids, the downstream QSEECOM ABI (upstrea
 - `0205` kernel/configs: gts3-android: The cgroup v1 cpuset hierarchy
 - `0219` kernel/configs: gts3-android: vkms for a board without a
 - `0222` kernel/configs: gts3-android: The MPM for deep sleep
+- `0244` kernel/configs: gts3-android: what Android 16's own kernels
+- `0245` usb: dwc3: gadget: keep the system awake while a host is
+- `0246` mm: memfd: label memfds like ashmem for Android 16's policy
+- `0247` cgroup-v1: let CAP_SYS_NICE move other tasks between
 
 ## The MSM8996 community's patches (70)
 
