@@ -1,0 +1,122 @@
+#!/sbin/sh
+# Galaxy Tab S3: writes a GSI (an Android system image) to android_system, the
+# system partition of the layout the Android zip (mkandroidzip.sh) or the
+# installer (update-binary) made. The vendor, Android's data, the boot menu
+# and the recovery stay as they are, as on a Treble device.
+#
+# Put the GSI next to this zip (microSD or USB): an .img (raw or sparse), an
+# .img.xz, or a zip with a system.img inside, any name; the first one (by
+# name) that holds an erofs or ext4 file system is taken, Nura's root, lk2nd
+# and recovery or boot images aside. Then Install this zip in
+# OrangeFox on the mainline kernel (lk2nd's "orangefox" entry): it has the
+# layout's partitions in /dev/block/gts3.
+# After a different Android than before, Format Data: the old data doesn't
+# fit the new system.
+#
+# Runs under the zip's busybox; from the recovery: simg2img (sparse images).
+# Arguments (update-binary protocol): <api> <outfd> <zip>
+# Test overrides: SYSTEM_DEV (the partition), GSI (the image)
+OUTFD=$2
+ZIP=$3
+case "$0" in /*) SELF=$0 ;; *) SELF=$PWD/$0 ;; esac
+case "$ZIP" in /*) ;; *) ZIP=$PWD/$ZIP ;; esac
+if [ -z "${GTS3_BB:-}" ]; then
+	B=/tmp/gts3-bb
+	rm -rf "$B" && mkdir -p "$B" && cd "$B" &&
+		unzip -o "$ZIP" tools/busybox > /dev/null 2>&1 &&
+		chmod 0755 tools/busybox && "$B/tools/busybox" --install -s "$B" || {
+		echo "ui_print ERROR: can't unpack tools/busybox from $ZIP" >&"$OUTFD"
+		exit 1
+	}
+	export GTS3_BB=$B PATH="$B:$PATH"
+	exec "$B/tools/busybox" sh "$SELF" "$1" "$2" "$ZIP"
+fi
+W=/tmp/gts3-gsi
+DIR=$(dirname "$ZIP")
+OUT=${SYSTEM_DEV:-/dev/block/gts3/android_system}
+
+ui() { echo "ui_print $*" >&"$OUTFD"; echo "ui_print" >&"$OUTFD"; }
+die() {
+	ui "ERROR: $*"
+	[ -n "${WRITING:-}" ] && ui "android_system was changed: write a system image again" ||
+		ui "Nothing on the tablet was changed."
+	exit 1
+}
+# the recovery's tools (not the zip's busybox)
+tool() {
+	for c in $(which -a "$1" 2> /dev/null) /system/bin/$1 /sbin/$1; do
+		case "$c" in "$GTS3_BB"/*) continue ;; esac
+		[ -x "$c" ] && { echo "$c"; return 0; }
+	done
+	return 1
+}
+# xz to stdout: the zip's (all cores), else the recovery's, else busybox's
+unxz() {
+	if [ -x "$W/tools/xz" ] && "$W/tools/xz" --version > /dev/null 2>&1; then
+		"$W/tools/xz" -dc -T0 "$@"
+	elif x=$(tool xz); then
+		"$x" -dc "$@"
+	else
+		xzcat "$@"
+	fi
+}
+
+ui "Galaxy Tab S3: a GSI to Android's system partition"
+rm -rf "$W" && mkdir -p "$W" && cd "$W" || die "no work directory"
+unzip -o -q "$ZIP" tools/xz 2> /dev/null && chmod 0755 tools/xz
+[ -b "$OUT" ] || die "no android_system partition: install the Android zip first, and use OrangeFox from lk2nd's menu"
+# a system image: erofs (magic at 1024) or ext4 (at 1080) or Android sparse
+isfs() {	# <first 2 KiB of an image, as a file>
+	[ "$(od -An -tx1 -j 1024 -N4 "$1" | tr -d ' ')" = e2e1f5e0 ] ||
+		[ "$(od -An -tx1 -j 1080 -N2 "$1" | tr -d ' ')" = 53ef ] ||
+		[ "$(od -An -tx1 -N4 "$1" | tr -d ' ')" = 3aff26ed ]
+}
+if [ -z "${GSI:-}" ]; then
+	for f in "$DIR"/*.img "$DIR"/*.img.xz "$DIR"/*.zip; do
+		[ -f "$f" ] && [ "$f" != "$ZIP" ] || continue
+		case "$(basename "$f" | tr A-Z a-z)" in
+		nura-root*|lk2nd*|*orangefox*|*twrp*|*recovery*|boot*|*vendor*) continue ;;
+		esac
+		case "$f" in
+		*.zip) unzip -l "$f" 2> /dev/null | grep -qE '(^| |/)system\.img$' || continue
+			unzip -p "$f" "$(unzip -Z1 "$f" 2> /dev/null | grep -E '(^|/)system\.img$' | head -n 1)" 2> /dev/null |
+				head -c 2048 > "$W/head" ;;
+		*.xz) unxz "$f" 2> /dev/null | head -c 2048 > "$W/head" ;;
+		*) head -c 2048 "$f" > "$W/head" ;;
+		esac
+		isfs "$W/head" && { GSI=$f; break; }
+	done
+fi
+[ -n "$GSI" ] && [ -f "$GSI" ] || die "no system image next to this zip (.img, .img.xz, or a zip with system.img)"
+ui "System image: $(basename "$GSI")"
+SIZE=$(blockdev --getsize64 "$OUT") || die "can't read android_system's size"
+for m in $(awk '{ print $1, $2 }' /proc/mounts | while read -r s m; do [ "$(readlink -f "$s")" = "$(readlink -f "$OUT")" ] && echo "$m"; done); do
+	umount "$m" 2> /dev/null || die "android_system is in use ($m)"
+done
+
+# the image, unpacked, into the partition (a too large one fails at its end)
+WRITING=1
+ui "Writing (a few minutes)..."
+case "$GSI" in
+*.zip)
+	UNZIP=unzip
+	n=$($UNZIP -Z1 "$GSI" 2> /dev/null | grep -E '(^|/)system\.img$' | head -n 1)
+	[ -n "$n" ] || die "no system.img in $(basename "$GSI")"
+	$UNZIP -p "$GSI" "$n" | dd of="$OUT" bs=4M conv=fsync 2> /dev/null || die "writing the system image" ;;
+*.xz)
+	unxz "$GSI" | dd of="$OUT" bs=4M conv=fsync 2> /dev/null || die "writing the system image" ;;
+*)
+	if [ "$(od -An -tx1 -N4 "$GSI" | tr -d ' ')" = 3aff26ed ]; then
+		S=$(tool simg2img) || die "this recovery has no simg2img for a sparse image"
+		$S "$GSI" "$OUT" || die "writing the system image"
+	else
+		[ "$(stat -c %s "$GSI")" -le "$SIZE" ] || die "the image is larger than android_system ($((SIZE >> 20)) MiB)"
+		dd if="$GSI" of="$OUT" bs=4M conv=fsync 2> /dev/null || die "writing the system image"
+	fi ;;
+esac
+sync
+# a system image starts with a file system Android can mount: erofs or ext4
+head -c 2048 "$OUT" > "$W/head"
+isfs "$W/head" || die "android_system has no erofs or ext4 file system now: a damaged or wrong image"
+ui "Done. A different Android than before: Format Data (Wipe), then reboot."
+exit 0
