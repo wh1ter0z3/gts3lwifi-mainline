@@ -115,11 +115,11 @@ Bugs and missing features in drivers every MSM8996 (and often MSM8998/SDM660) de
 - `0144` iio: qcom_smgr: use the standard soft timestamp channel
 - `0145` iio: qcom_smgr: give the gyroscope and magnetometer a
 
-## B. Drivers for chips on the Tab S3 (76)
+## B. Drivers for chips on the Tab S3 (77)
 
 New drivers or new chip variants. Upstreamable as drivers with bindings; several chips are in other Samsung devices too (SM5705: Galaxy J/A series).
 
-### Samsung AMS968HH01 panel (14)
+### Samsung AMS968HH01 panel (15)
 
 - `0002` drm/panel: Add Samsung AMS968HH01 (ANA38401) dual-DSI panel
 - `0005` drm/panel: samsung-ams968hh01: program the mDNIe block to
@@ -135,6 +135,11 @@ New drivers or new chip variants. Upstreamable as drivers with bindings; several
 - `0066` dt-bindings: display: panel: samsung,ams968hh01: add a
 - `0067` drm/panel: samsung-ams968hh01: compensate ELVSS for the
 - `0088` drm/panel: samsung-ams968hh01: keep HBM out of the backlight
+- `0249` drm/panel: ams968hh01: mDNIe screen modes and the downstream
+  sysfs (Samsung's tables: the screen modes with Adaptive by default,
+  sunlight, night, accessibility; the downstream /sys/class/mdnie and
+  /sys/class/lcd/panel files are for LineageOS's LiveDisplay HAL and
+  would be dropped upstream)
 
 ### Silicon Mitus SM5705 (fuel gauge, charger, MUIC) (24)
 

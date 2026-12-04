@@ -106,6 +106,7 @@ Works = tested on hardware. Details and test notes are in `docs/`.
 | Suspend | Works | s2idle with deep sleep (RPM vmin) on every suspend, Wi-Fi and Bluetooth on; on an SM-T820 a 21 h sleep kept the battery at 100%, and every 60 s sleep is 55-60 s of vmin; plugging in a charger wakes the tablet (kernel r18); kernel r23 fixes a Bluetooth UART clock leak per suspend. ([suspend](docs/suspend.md)) |
 | **Display and input** | | |
 | Display | Works | colours, brightness, blank/unblank; HBM (outdoor brightness) through the panel's `hbm` attribute ([display](docs/display.md)) |
+| Screen modes (mDNIe) | Works (untested on a screen) | Samsung's screen modes, Adaptive by default as on stock, plus sunlight, night and accessibility modes, in `/sys/class/mdnie/mdnie`; LineageOS's LiveDisplay drives them (patch 0249) |
 | GPU (Adreno 530) | Works | freedreno, OpenGL ES 3.1 ([gpu](docs/gpu.md)) |
 | Vulkan | WIP | Mesa's Vulkan driver (turnip) covers Adreno 6xx and newer, not the 530; a driver for it is in development, conformance tests running |
 | Touchscreen | Works | [input](docs/input.md) |
