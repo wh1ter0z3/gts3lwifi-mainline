@@ -4,7 +4,7 @@
 
 Mainline Linux / postmarketOS on the Galaxy Tab S3. One build runs on both models, Wi-Fi and LTE.
 
-**Install it:** [the install guide](docs/install.md), with one setup script for Windows or Linux (from dual boot test 4).
+**Install it:** [the install guide](docs/install.md): from test 5, a zip for Android or Nura that installs in the recovery like any ROM; the setup script for Windows or Linux is still there: [install-script.md](docs/install-script.md).
 
 **Latest:** [dual boot test 4](https://github.com/wh1ter0z3/gts3lwifi-mainline/releases/tag/dualboot-test4) — one setup script, five setups (Nura, Android, LineageOS, alone or side by side), all of the internal storage, full-disk encryption, a 20 times faster install.
 

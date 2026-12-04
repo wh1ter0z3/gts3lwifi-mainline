@@ -3,7 +3,7 @@
 Nura (postmarketOS with Plasma), Android (any GSI on our open vendor) or
 LineageOS, alone or next to Nura, with OrangeFox and lk2nd v2. A PC script
 (Linux or Windows) asks a few questions and does the rest. How to install:
-[install.md](install.md).
+[install-script.md](install-script.md).
 
 **What changed since test 3:**
 

@@ -1,4 +1,4 @@
-# Install guide
+# Install guide: the setup script (a PC)
 
 How to put **Nura** (a full Linux desktop, postmarketOS with Plasma) and/or
 **Android** on a Samsung Galaxy Tab S3, with a Windows or Linux PC. No
