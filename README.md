@@ -8,7 +8,9 @@ Mainline Linux / postmarketOS on the Galaxy Tab S3. One build runs on both model
 
 **Latest:** [dual boot test 4](https://github.com/wh1ter0z3/gts3lwifi-mainline/releases/tag/dualboot-test4) — one setup script, five setups (Nura, Android, LineageOS, alone or side by side), all of the internal storage, full-disk encryption, a 20 times faster install.
 
-> **Android: for daily use, take LineageOS 24.** Our open Android (our open vendor plus a GSI, on the mainline kernel) is back in work: LineageOS 23.2 now runs on it with SELinux enforcing, fingerprint, hardware keystore and Widevine L1, but so far only on a board without a screen, and it isn't released yet ([status](#android-lineageos-232-on-our-open-vendor)).
+> **Android: for daily use, take LineageOS 24.** Our open Android (our open vendor plus a GSI, on the mainline kernel) is back in work: LineageOS 23.2 now runs on it with SELinux enforcing, fingerprint, hardware keystore and Widevine L1, but it isn't released yet ([status](#android-lineageos-232-on-our-open-vendor)).
+
+**Testing note:** the developer's own SM-T820 is a bare board without its display panel, so what this page reports as tested on it doesn't cover the screen, touch or S-Pen; those come from testers with complete tablets.
 
 **Community:** [XDA thread](https://xdaforums.com/t/os-kernel-linux-7-3-t820-t825-mainline-linux-nura-postmarketos-plasma-android-lineageos-dual-boot.4809979/), [Telegram group](https://t.me/+J_vEuef2Xk1iZGE9) for chat, quick help and testing. Bugs and test results go to [GitHub issues](https://github.com/wh1ter0z3/gts3lwifi-mainline/issues), so they don't get lost in the chat.
 
@@ -37,7 +39,7 @@ Both Androids keep Nura, so the choice is only which Android:
 | Kernel | our mainline Linux 7.3.1, the same one Nura runs | Samsung's 3.18 |
 | Vendor | our open vendor, built from AOSP 15 source, no Samsung blobs | the LineageOS vendor |
 | Updates | swap the GSI yourself; the vendor and kernel come from us | its own updater; our add-on survives it |
-| Hardware | GPU, hardware video, audio, Wi-Fi, Bluetooth, sensors, cameras, GPS; **tested on a board without a screen**, so the display is unproven | a finished ROM developed on a working tablet, so its display and hardware are known to work; only the dual boot part is new |
+| Hardware | GPU, hardware video, audio, Wi-Fi, Bluetooth, sensors, cameras, GPS; the display is unproven | a finished ROM developed on a working tablet, so its display and hardware are known to work; only the dual boot part is new |
 | Switching | `gts3-boot` from either system, or lk2nd's menu | lk2nd's menu through the recovery path |
 
 **Take LineageOS 24.** The open Android in test 4 is unfinished: on real
@@ -51,7 +53,7 @@ Work in progress since 2026-12-02: MisterZtr's LineageOS 23.2 GSI (Android
 16, TrebleDroid based) on our open vendor
 ([android_device_samsung_gts3](https://github.com/wh1ter0z3/android_device_samsung_gts3))
 and this kernel (linux r29), started by gsi-init (`gsi` branch). Tested on an
-SM-T820 **board without its panel**, Android on the microSD card. Not in a
+SM-T820, Android on the microSD card. Not in a
 release yet.
 
 | | State |
@@ -101,7 +103,7 @@ Works = tested on hardware. Details and test notes are in `docs/`.
 | eMMC | Works | HS400 |
 | microSD | Works | UHS-I (SDR104); hot-plug not tested |
 | Reboot, power-off | Works | through PS_HOLD, PSCI hangs in Samsung's TrustZone ([reboot](docs/reboot.md)) |
-| Suspend | Works | s2idle with deep sleep (RPM vmin) on every suspend, Wi-Fi and Bluetooth on; on an SM-T820 without a panel a 21 h sleep kept the battery at 100%, and every 60 s sleep is 55-60 s of vmin; plugging in a charger wakes the tablet (kernel r18); kernel r23 fixes a Bluetooth UART clock leak per suspend. ([suspend](docs/suspend.md)) |
+| Suspend | Works | s2idle with deep sleep (RPM vmin) on every suspend, Wi-Fi and Bluetooth on; on an SM-T820 a 21 h sleep kept the battery at 100%, and every 60 s sleep is 55-60 s of vmin; plugging in a charger wakes the tablet (kernel r18); kernel r23 fixes a Bluetooth UART clock leak per suspend. ([suspend](docs/suspend.md)) |
 | **Display and input** | | |
 | Display | Works | colours, brightness, blank/unblank; HBM (outdoor brightness) through the panel's `hbm` attribute ([display](docs/display.md)) |
 | GPU (Adreno 530) | Works | freedreno, OpenGL ES 3.1 ([gpu](docs/gpu.md)) |
@@ -165,7 +167,7 @@ test release:
 - **Suspend on a tablet with a screen**: run `tools/sleep-diag.sh` on battery
   (instructions at the top of the script) and attach its output to an issue.
 - **The charging screen on a real panel**: the splash text and the screen
-  going dark were only tested on a board without a screen.
+  going dark.
 
 Merged on 2026-11-06 after testing on an SM-T820 only (7.3.1 kernel). Reports
 from either model help, the SM-T825 most of all:
