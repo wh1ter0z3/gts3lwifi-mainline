@@ -81,15 +81,21 @@ static const char *heap_dev(void)
 #define HEAP_DEV	heap_dev()
 /* downstream ioctl ABI (include/uapi/linux/qseecom.h) */
 #define QSEECOM_IOC_MAGIC 0x97
-struct qseecom_register_listener_req { uint32_t listener_id; int32_t ifd_data_fd; void *virt_sb_base; uint32_t sb_size; };
-struct qseecom_send_cmd_req { void *cmd_req_buf; unsigned int cmd_req_len; void *resp_buf; unsigned int resp_len; };
+struct qseecom_register_listener_req { uint32_t listener_id; int32_t ifd_data_fd; uint64_t virt_sb_base; uint32_t sb_size; };
+struct qseecom_send_cmd_req { uint64_t cmd_req_buf; unsigned int cmd_req_len; uint64_t resp_buf; unsigned int resp_len; };
+#define QSEECOM_MAX_FD 4
+struct qseecom_ion_fd_info { int32_t fd; uint32_t cmd_buf_offset; };
+struct qseecom_send_modfd_cmd_req { uint64_t cmd_req_buf; unsigned int cmd_req_len; uint64_t resp_buf; unsigned int resp_len;
+	struct qseecom_ion_fd_info ifd_data[QSEECOM_MAX_FD]; };
 struct qseecom_load_img_req { uint32_t mdt_len; uint32_t img_len; int32_t ifd_data_fd; char img_name[64]; uint32_t app_arch; uint32_t app_id; };
-struct qseecom_set_sb_mem_param_req { int32_t ifd_data_fd; void *virt_sb_base; uint32_t sb_len; };
+struct qseecom_set_sb_mem_param_req { int32_t ifd_data_fd; uint64_t virt_sb_base; uint32_t sb_len; };
 struct qseecom_qseos_version_req { unsigned int qseos_version; };
 struct qseecom_qseos_app_load_query { char app_name[64]; uint32_t app_id; uint32_t app_arch; };
 #define QSEECOM_IOCTL_REGISTER_LISTENER_REQ	_IOWR(QSEECOM_IOC_MAGIC, 1, struct qseecom_register_listener_req)
 #define QSEECOM_IOCTL_UNREGISTER_LISTENER_REQ	_IO(QSEECOM_IOC_MAGIC, 2)
 #define QSEECOM_IOCTL_SEND_CMD_REQ		_IOWR(QSEECOM_IOC_MAGIC, 3, struct qseecom_send_cmd_req)
+#define QSEECOM_IOCTL_SEND_MODFD_CMD_REQ	_IOWR(QSEECOM_IOC_MAGIC, 4, struct qseecom_send_modfd_cmd_req)
+#define QSEECOM_IOCTL_SEND_MODFD_CMD_64_REQ	_IOWR(QSEECOM_IOC_MAGIC, 35, struct qseecom_send_modfd_cmd_req)
 #define QSEECOM_IOCTL_RECEIVE_REQ		_IO(QSEECOM_IOC_MAGIC, 5)
 #define QSEECOM_IOCTL_SEND_RESP_REQ		_IO(QSEECOM_IOC_MAGIC, 6)
 #define QSEECOM_IOCTL_LOAD_APP_REQ		_IOWR(QSEECOM_IOC_MAGIC, 7, struct qseecom_load_img_req)
@@ -114,7 +120,7 @@ struct qseecom_handle {
 
 static int heap_alloc(uint32_t len, int *fd, void **map)
 {
-	int hfd = open(HEAP_DEV, O_RDWR | O_CLOEXEC);
+	int hfd = open(HEAP_DEV, O_RDONLY | O_CLOEXEC);
 	struct dma_heap_allocation_data d = { .len = len, .fd_flags = O_RDWR | O_CLOEXEC };
 
 	if (hfd < 0) {
@@ -160,7 +166,7 @@ static struct qseecom_handle *handle_new(uint32_t sb_size)
 		goto err;
 	h->ion_sbuffer = map;
 	mem.ifd_data_fd = h->buf_fd;
-	mem.virt_sb_base = map;
+	mem.virt_sb_base = (uint64_t)(uintptr_t)map;
 	mem.sb_len = h->sb_len;
 	if (ioctl(h->dev_fd, QSEECOM_IOCTL_SET_MEM_PARAM_REQ, &mem) < 0) {
 		LOG("SET_MEM_PARAM: %s", strerror(errno));
@@ -242,41 +248,78 @@ int QSEECom_shutdown_app(struct QSEECom_handle **handle)
 	return 0;
 }
 
-int QSEECom_send_cmd(struct QSEECom_handle *handle, void *send_buf,
-		     uint32_t sbuf_len, void *rcv_buf, uint32_t rbuf_len)
+/*
+ * Send a command, with up to four DMA-BUF fds whose physical addresses the
+ * kernel writes into the command (send_modified_cmd; 64-bit addresses when
+ * addr64).
+ *
+ * The kernel only passes memory inside the shared buffer to the app. Some
+ * clients (liboemcrypto) use buffers elsewhere, e.g. on their stack: bounce
+ * those through the start of the shared buffer. The fd offsets are relative
+ * to the command, so they stay valid.
+ */
+static int send_cmd(struct qseecom_handle *h, void *send_buf, uint32_t sbuf_len,
+		    void *rcv_buf, uint32_t rbuf_len,
+		    struct QSEECom_ion_fd_info *ifd, int addr64)
 {
-	struct qseecom_handle *h = (struct qseecom_handle *)handle;
-	struct qseecom_send_cmd_req req = {
-		.cmd_req_buf = send_buf, .cmd_req_len = sbuf_len,
-		.resp_buf = rcv_buf, .resp_len = rbuf_len,
+	struct qseecom_send_modfd_cmd_req req = {
+		.cmd_req_buf = (uint64_t)(uintptr_t)send_buf, .cmd_req_len = sbuf_len,
+		.resp_buf = (uint64_t)(uintptr_t)rcv_buf, .resp_len = rbuf_len,
 	};
+	unsigned char *sb_end;
+	unsigned long nr = QSEECOM_IOCTL_SEND_CMD_REQ;
+	int bounce, i;
 
 	if (!h || !send_buf || !rcv_buf)
 		return -EINVAL;
-	if (ioctl(h->dev_fd, QSEECOM_IOCTL_SEND_CMD_REQ, &req) < 0) {
-		LOG("SEND_CMD: %s", strerror(errno));
+	sb_end = h->ion_sbuffer + h->sb_len;
+	bounce = (unsigned char *)send_buf < h->ion_sbuffer ||
+		 (unsigned char *)send_buf + sbuf_len > sb_end ||
+		 (unsigned char *)rcv_buf < h->ion_sbuffer ||
+		 (unsigned char *)rcv_buf + rbuf_len > sb_end;
+	if (bounce) {
+		uint32_t roff = QSEECOM_ALIGN(sbuf_len);
+
+		if ((uint64_t)roff + rbuf_len > h->sb_len)
+			return -EINVAL;
+		memmove(h->ion_sbuffer, send_buf, sbuf_len);
+		memset(h->ion_sbuffer + roff, 0, rbuf_len);
+		req.cmd_req_buf = (uint64_t)(uintptr_t)h->ion_sbuffer;
+		req.resp_buf = (uint64_t)(uintptr_t)(h->ion_sbuffer + roff);
+	}
+	for (i = 0; ifd && i < QSEECOM_MAX_FD; i++)
+		if (ifd->data[i].fd > 0) {
+			req.ifd_data[i].fd = ifd->data[i].fd;
+			req.ifd_data[i].cmd_buf_offset = ifd->data[i].cmd_buf_offset;
+			nr = addr64 ? QSEECOM_IOCTL_SEND_MODFD_CMD_64_REQ :
+				      QSEECOM_IOCTL_SEND_MODFD_CMD_REQ;
+		}
+	/* the plain request is the start of the modfd one */
+	if (ioctl(h->dev_fd, nr, &req) < 0) {
+		LOG("SEND_CMD%s: %s (sb %p+%u, req %p+%u, rsp %p+%u)",
+		    nr == QSEECOM_IOCTL_SEND_CMD_REQ ? "" : " (fds)",
+		    strerror(errno), h->ion_sbuffer, h->sb_len, send_buf,
+		    sbuf_len, rcv_buf, rbuf_len);
 		return -1;
 	}
+	if (bounce)
+		memcpy(rcv_buf, h->ion_sbuffer + QSEECOM_ALIGN(sbuf_len), rbuf_len);
 	return 0;
+}
+
+int QSEECom_send_cmd(struct QSEECom_handle *handle, void *send_buf,
+		     uint32_t sbuf_len, void *rcv_buf, uint32_t rbuf_len)
+{
+	return send_cmd((struct qseecom_handle *)handle, send_buf, sbuf_len,
+			rcv_buf, rbuf_len, NULL, 0);
 }
 
 int QSEECom_send_modified_cmd(struct QSEECom_handle *handle, void *send_buf,
 			      uint32_t sbuf_len, void *resp_buf, uint32_t rbuf_len,
 			      struct QSEECom_ion_fd_info *ifd_data)
 {
-	/* the fd-carrying variant is for buffers outside the shared buffer
-	 * (ION fds); not supported on mainline, plain send when no fds given */
-	if (ifd_data) {
-		int i;
-
-		for (i = 0; i < 4; i++)
-			if (ifd_data->data[i].fd > 0) {
-				LOG("send_modified_cmd with fds: unsupported");
-				errno = ENOTSUP;
-				return -1;
-			}
-	}
-	return QSEECom_send_cmd(handle, send_buf, sbuf_len, resp_buf, rbuf_len);
+	return send_cmd((struct qseecom_handle *)handle, send_buf, sbuf_len,
+			resp_buf, rbuf_len, ifd_data, 0);
 }
 
 int QSEECom_send_modified_cmd_64(struct QSEECom_handle *handle, void *send_buf,
@@ -284,8 +327,8 @@ int QSEECom_send_modified_cmd_64(struct QSEECom_handle *handle, void *send_buf,
 				 uint32_t rbuf_len,
 				 struct QSEECom_ion_fd_info *ifd_data)
 {
-	return QSEECom_send_modified_cmd(handle, send_buf, sbuf_len, resp_buf,
-					 rbuf_len, ifd_data);
+	return send_cmd((struct qseecom_handle *)handle, send_buf, sbuf_len,
+			resp_buf, rbuf_len, ifd_data, 1);
 }
 
 int QSEECom_register_listener(struct QSEECom_handle **handle, uint32_t lstnr_id,
@@ -313,7 +356,7 @@ int QSEECom_register_listener(struct QSEECom_handle **handle, uint32_t lstnr_id,
 	}
 	req.listener_id = lstnr_id;
 	req.ifd_data_fd = h->buf_fd;
-	req.virt_sb_base = h->ion_sbuffer;
+	req.virt_sb_base = (uint64_t)(uintptr_t)h->ion_sbuffer;
 	req.sb_size = h->sb_len;
 	if (ioctl(h->dev_fd, QSEECOM_IOCTL_REGISTER_LISTENER_REQ, &req) < 0) {
 		LOG("REGISTER_LISTENER %#x: %s", lstnr_id, strerror(errno));
