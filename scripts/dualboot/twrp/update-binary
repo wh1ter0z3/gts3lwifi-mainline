@@ -9,7 +9,9 @@
 #   a GSI (named *system* or *gsi*:   -> Android on our vendor
 #   .img, .img.xz, or a zip with system.img)
 #   lineage-*.zip                     -> LineageOS (its own kernel and vendor)
-# (Nura and an Android -> both side by side), then Install this zip. It ERASES the userdata
+# (Nura and an Android -> both side by side), then Install this zip.
+# An Android zip (mkandroidzip.sh: no Nura in it) is a ROM: the open vendor
+# and a GSI inside, installed alone; a GSI next to it replaces its own. It ERASES the userdata
 # partition (internal storage: all Android data, a postmarketOS install),
 # makes the layout in it with only what is installed, writes the systems and
 # flashes lk2nd v2 to the start of the boot partition. Each way it adds
@@ -124,7 +126,13 @@ TUNE2FS=$(tool tune2fs) || TUNE2FS=
 SIMG2IMG=$(tool simg2img) || die "this recovery has no simg2img"
 LOSETUP=$(tool losetup) || die "this recovery has no losetup"
 
-ui "Galaxy Tab S3: Nura, Android, or both"
+# an Android zip has no Nura in it (nura.env)
+# a Nura zip has Nura's root in it, an Android zip no Nura at all (nura.env)
+case "$(unzip -l "$ZIP" 2> /dev/null)" in
+*" nura-root.img.xz"*) ui "Galaxy Tab S3: Nura" ;;
+*" nura.env"*) ui "Galaxy Tab S3: Nura, Android, or both" ;;
+*) ui "Galaxy Tab S3: Android" ;;
+esac
 # the model: from the device tree on our kernel (one recovery for both),
 # else from the recovery's build (Samsung's kernel)
 if [ -z "${MODEL:-}" ]; then
@@ -388,23 +396,57 @@ if [ "$STAGE" = finish ]; then
 fi
 
 rm -f stage.env got-* recv.* firstsetup.log
-# Small files here; the big ones (Nura's boot files, the vendor image) are
-# checked and later written straight from the zip: /tmp is RAM in a recovery
-BIG="nura-boot.tar android/vendor.img"
+# Small files here; the big ones (Nura's boot files, the vendor image, an
+# Android zip's system image) are checked and later written straight from
+# the zip: /tmp is RAM in a recovery
+BIG="nura-boot.tar android/vendor.img android/system.img.xz nura-root.img.xz"
 unzip -o -q "$ZIP" -x 'META-INF/*' $BIG || die "can't unpack the zip"
-grep -v -e ' nura-boot\.tar$' -e ' android/vendor\.img$' SHA256SUMS > sums.small
+grep -v -e ' nura-boot\.tar$' -e ' android/vendor\.img$' -e ' android/system\.img\.xz$' -e ' nura-root\.img\.xz$' SHA256SUMS > sums.small
 sha256sum -c -s sums.small 2> /dev/null || die "the zip's files are damaged, download it again"
 chmod 0755 tools/* lineage/* 2> /dev/null
-zsum() {	# the sha256 of $1 in the zip is the listed one
-	[ "$(unzip -p "$ZIP" "$1" | sha256sum | cut -d' ' -f1)" = "$(awk -v f="$1" '$2 == f { print $1 }' SHA256SUMS)" ]
+zsum() {	# <name> [zip]: the sha256 of name in the zip (this one) is the listed one
+	set -- "$1" "${2:-$ZIP}"
+	[ "$(unzip -p "$2" "$1" | sha256sum | cut -d' ' -f1)" = "$(unzip -p "$2" SHA256SUMS | awk -v f="$1" '$2 == f { print $1 }')" ]
 }
-. ./nura.env || die "no nura.env in the zip"
+# the zip with Android's files: this one, or for a Nura zip an Android zip next to it
+AZIP=$ZIP
+# Nura's image (its UUIDs and command line); an Android zip (a ROM: the open
+# vendor and a GSI in it, mkandroidzip.sh) has none and installs Android only
+ROM=
+if [ -f nura.env ]; then
+	. ./nura.env || die "nura.env"
+else
+	ROM=1
+fi
 LK2ND=lk2nd-$MODEL.img
 [ -s "$LK2ND" ] || die "no $LK2ND in the zip: no lk2nd v2 for this model yet"
 # Nura's root: raw and xz'd (releases), or a sparse image; none: no Nura
 ROOT=$DIR/nura-root.img.xz
 [ -f "$ROOT" ] || ROOT=$DIR/nura-root.simg
 [ -f "$ROOT" ] || ROOT=
+[ -z "$ROM" ] || ROOT=
+# a Nura zip: its own root, unless there's one next to it; Nura only
+NURAZIP=
+if [ -z "$ROM" ] && grep -q ' nura-root\.img\.xz$' SHA256SUMS; then
+	NURAZIP=1
+	[ -n "$ROOT" ] || ROOT=zip:nura-root.img.xz
+	# with an Android zip next to it: Nura and Android, Android's files (the
+	# small ones checked here) from that zip
+	if [ "$STAGE" = all ]; then
+		for z in "$DIR"/*.zip; do
+			[ "$z" != "$ZIP" ] && [ -f "$z" ] || continue
+			l=$(unzip -l "$z" 2> /dev/null) || continue
+			case "$l" in *" nura.env"*) continue ;; *" android/system.img.xz"*) AZIP=$z; break ;; esac
+		done
+	fi
+	if [ "$AZIP" != "$ZIP" ]; then
+		rm -rf android && unzip -o -q "$AZIP" SHA256SUMS 'android/*' -x android/vendor.img android/system.img.xz -d "$W/az" ||
+			die "can't unpack $(basename "$AZIP")"
+		grep ' android/' "$W/az/SHA256SUMS" | grep -v -e ' android/vendor\.img$' -e ' android/system\.img\.xz$' > "$W/az/sums" &&
+			(cd "$W/az" && sha256sum -c -s sums) || die "$(basename "$AZIP") is damaged, download it again"
+		mv "$W/az/android" android || die "Android's files"
+	fi
+fi
 # our Android's files for this model, and the recovery's
 ADTB=
 if [ -s android/Image.gz ]; then
@@ -416,6 +458,7 @@ RDTB=
 # the GSI: a system image by its name (other images may be in the folder);
 # staged: the PC has them, GTS3_SETUP says which
 if [ "$STAGE" = layout ]; then
+	[ -z "$ROM" ] || die "an Android zip installs from the recovery, not from a PC"
 	LOS=
 	case "${GTS3_SETUP:-}" in
 	nura) ROOT=pc GSI= ;;
@@ -429,6 +472,18 @@ else
 	[ -n "${GSI:-}" ] || GSI=$(ls "$DIR"/*system*.img "$DIR"/*system*.img.xz "$DIR"/*gsi*.img "$DIR"/*gsi*.img.xz \
 		"$DIR"/*system*.zip "$DIR"/*gsi*.zip 2> /dev/null | grep -v -e nura-root -e "$(basename "$ZIP")" | head -n 1)
 	[ -n "${LOS:-}" ] || LOS=$(ls "$DIR"/lineage-*.zip 2> /dev/null | head -n 1)
+	# a Nura zip: Nura only, or Nura and the Android of an Android zip next to it
+	if [ -n "$NURAZIP" ]; then
+		LOS=
+		if [ "$AZIP" = "$ZIP" ]; then GSI=
+		else [ -n "$GSI" ] || GSI=zip:android/system.img.xz; fi
+	fi
+	# an Android zip: its own system image, unless there's one next to it
+	if [ -n "$ROM" ]; then
+		LOS=
+		[ -n "$GSI" ] || ! grep -q ' android/system\.img\.xz$' SHA256SUMS || GSI=zip:android/system.img.xz
+		[ -n "$GSI" ] || die "this zip has no system image: put a GSI next to it"
+	fi
 fi
 [ -z "$GSI" ] || [ -z "$LOS" ] || die "one Android: a GSI or a LineageOS zip, not both"
 [ -z "$GSI" ] || [ -s "$ADTB" ] || die "this zip has no Android files for $MODEL"
@@ -440,14 +495,30 @@ elif [ -n "$ROOT" ]; then SETUP="Nura only"
 else SETUP="$A only"; fi
 ui "Installing: $SETUP"
 if [ "$STAGE" = all ]; then
-	[ -z "$ROOT" ] || ui "Nura: $(basename "$ROOT")"
-	[ -z "$GSI" ] || ui "Android: $(basename "$GSI")"
+	case "$ROOT" in
+	'') ;;
+	zip:*) ui "Nura: $(cat nura.txt 2> /dev/null || echo "the root image in this zip")" ;;
+	*) ui "Nura: $(basename "$ROOT")" ;;
+	esac
+	case "$GSI" in
+	'') ;;
+	zip:*) ui "Android: $(cat android/system.txt 2> /dev/null || echo "the system image in this zip")" ;;
+	*) ui "Android: $(basename "$GSI")" ;;
+	esac
 	[ -z "$LOS" ] || ui "LineageOS: $(basename "$LOS")"
 	[ -z "$LOS" ] || los_device "$LOS"
 fi
 ui "Checking the zip..."
 [ -z "$ROOT" ] || zsum nura-boot.tar || die "nura-boot.tar in the zip is damaged, download it again"
-[ -z "$GSI" ] || zsum android/vendor.img || die "the vendor image in the zip is damaged, download it again"
+[ -z "$GSI" ] || zsum android/vendor.img "$AZIP" || die "the vendor image in $(basename "$AZIP") is damaged, download it again"
+case "$GSI" in zip:*)
+	ui "Checking the system image..."
+	zsum "${GSI#zip:}" "$AZIP" || die "the system image in $(basename "$AZIP") is damaged, download it again" ;;
+esac
+case "$ROOT" in zip:*)
+	ui "Checking Nura's root..."
+	zsum "${ROOT#zip:}" || die "Nura's root in the zip is damaged, download it again" ;;
+esac
 if [ "$STAGE" = all ] && [ -n "$ROOT" ] && [ -f "$ROOT.sha256" ]; then
 	ui "Checking $(basename "$ROOT")..."
 	[ "$(sha256sum "$ROOT" | cut -d' ' -f1)" = "$(cut -d' ' -f1 "$ROOT.sha256")" ] || die "$(basename "$ROOT") is damaged, download it again"
@@ -547,10 +618,12 @@ loopnodes() {
 		[ -b "$d" ] || { mm=$(cat "$s/dev") && mknod "$d" b "${mm%:*}" "${mm#*:}"; }
 	done
 }
-newloop() {
+newloop() {	# a free loop device: the recovery's losetup, else the zip's busybox
+	# (an older toybox's -f only probes /dev/loopN and gives up on an unused one)
 	for t in 1 2 3 4; do
 		loopnodes
 		d=$($LOSETUP -f 2> /dev/null) && [ -b "$d" ] && { echo "$d"; return 0; }
+		d=$("$GTS3_BB/tools/busybox" losetup -f 2> /dev/null) && [ -b "$d" ] && { echo "$d"; return 0; }
 		sleep 0.3
 	done
 	return 1
@@ -622,10 +695,25 @@ wb_from() {	# <eMMC sector>: a file system there, or our layout's boot partition
 }
 set -- $(row system)
 [ $# = 3 ] && wb_from "$2" || { set -- $(row userdata); [ $# = 3 ] && wb_from "$2"; } || :
-[ -s "$WB" ] && ui "Wi-Fi board data: kept" ||
+if [ -s "$WB" ]; then
+	ui "Wi-Fi board data: kept"
+elif [ -s "android/firmware/$MODEL/bdwlan30.bin" ] && cp "android/firmware/$MODEL/bdwlan30.bin" "$WB"; then
+	# an Android zip carries Samsung's for the model it was made with
+	ui "Wi-Fi board data: from this zip"
+else
 	ui "No Wi-Fi board data found (Samsung's system was erased before): 5 GHz stays limited, see docs/wifi.md"
-[ -d "$FP" ] && ui "Fingerprint libraries: kept" ||
-	ui "No fingerprint libraries found (Samsung's system was erased before): see docs/fingerprint.md"
+fi
+# fingerprint libraries: for Nura (an Android zip's vendor has its own); a
+# Nura zip carries Samsung's for the model it was made with
+if [ -z "$ROM" ]; then
+	if [ -d "$FP" ]; then
+		ui "Fingerprint libraries: kept"
+	elif [ -d blobs/fingerprint ] && fp_from_fs "$W/blobs/fingerprint"; then
+		ui "Fingerprint libraries: from this zip"
+	else
+		ui "No fingerprint libraries found (Samsung's system was erased before): see docs/fingerprint.md"
+	fi
+fi
 
 ERASED=1
 SYS=$(row system)
@@ -719,7 +807,16 @@ if [ -n "${GTS3_FDE_KEY:-}" ]; then
 fi
 
 ui "Boot partition: lk2nd's menu, kernels..."
-$MKE2FS -q -F -t ext2 -b 1024 -L pmOS_boot -U "$BOOT_UUID" "$G/gts3_boot" > /dev/null 2>&1 || die "mke2fs boot"
+# With Nura: its boot partition (postmarketOS finds it by label and UUID).
+# Without: a name and UUID of its own (lk2nd, gsi-init and OrangeFox go by
+# the partition), so that it never stands in for a Nura's boot partition on
+# the eMMC or a microSD card
+if [ -n "$ROOT" ]; then
+	BL=pmOS_boot BU=$BOOT_UUID
+else
+	BL=gts3_boot BU=b2c1f0e4-7a31-4c5e-9d10-3f6a5e0c1aa0
+fi
+$MKE2FS -q -F -t ext2 -b 1024 -L "$BL" -U "$BU" "$G/gts3_boot" > /dev/null 2>&1 || die "mke2fs boot"
 mount -t ext2 "$G/gts3_boot" "$W/mnt" 2> /dev/null || mount -t ext4 "$G/gts3_boot" "$W/mnt" || die "mount boot"
 [ -z "$ROOT" ] || unzip -p "$ZIP" nura-boot.tar | tar -x -C "$W/mnt" || die "Nura's boot files"
 if [ -s "$WB" ]; then
@@ -788,6 +885,10 @@ umount "$W/mnt" || die "umount boot"
 if [ "$STAGE" = all ] && [ -n "$ROOT" ]; then
 	ui "Nura: its root (a few minutes)..."
 	case "$ROOT" in
+	zip:*)	# before *.xz: the name in the zip ends in .xz too
+		[ -z "${ROOT_BYTES:-}" ] || [ "$ROOT_BYTES" -le $((($(last nura) - $(first nura) + 1) * 512)) ] ||
+			die "Nura's root is larger than its partition"
+		unzip -p "$ZIP" "${ROOT#zip:}" | unxz > "$G/nura" || die "unpacking Nura's root" ;;
 	*.xz)
 		if [ -n "${ROOT_BYTES:-}" ]; then
 			[ "$ROOT_BYTES" -le $((($(last nura) - $(first nura) + 1) * 512)) ] || die "Nura's root is larger than its partition"
@@ -804,16 +905,26 @@ if [ -e "$G/android_data" ]; then
 	elif [ -n "$LOS" ]; then ui "LineageOS: data..."
 	else ui "The recovery's data partition..."; fi
 	$MKE2FS -q -F -t ext4 -L android_data "$G/android_data" > /dev/null 2>&1 || die "mke2fs android_data"
+	# Android's /metadata (gsi-init mounts it): a small file system of its own
+	# in .gts3, out of reach of Android's relabelling of /data
+	if [ -n "$GSI" ]; then
+		mkdir -p "$W/d" && mount -t ext4 "$G/android_data" "$W/d" && mkdir -p "$W/d/.gts3" &&
+			truncate -s 32M "$W/d/.gts3/metadata.img" &&
+			$MKE2FS -q -F -t ext4 -L metadata "$W/d/.gts3/metadata.img" > /dev/null 2>&1 &&
+			chmod 0700 "$W/d/.gts3" && chmod 0600 "$W/d/.gts3/metadata.img" &&
+			umount "$W/d" || die "Android's metadata image"
+	fi
 fi
 if [ -n "$GSI" ]; then
 	ui "Android: vendor, system..."
-	unzip -p "$ZIP" android/vendor.img | dd of="$G/android_vendor" bs=4M conv=fsync 2> /dev/null || die "vendor image"
+	unzip -p "$AZIP" android/vendor.img | dd of="$G/android_vendor" bs=4M conv=fsync 2> /dev/null || die "vendor image"
 fi
 if [ "$STAGE" = all ] && [ -n "$GSI" ]; then
 	# zip64 (GSI zips over 4 GB): gsi-unzip from the Android release
 	UNZIP=unzip
 	[ -x "$W/tools/gsi-unzip" ] && UNZIP=$W/tools/gsi-unzip
 	case "$GSI" in
+	zip:*) unzip -p "$AZIP" "${GSI#zip:}" | unxz > "$G/android_system" || die "system image" ;;
 	*.zip)
 		n=$($UNZIP -Z1 "$GSI" 2> /dev/null | grep -E '(^|/)system\.img$' | head -n 1)
 		[ -n "$n" ] || die "no system.img in $(basename "$GSI")"
