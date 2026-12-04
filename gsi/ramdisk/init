@@ -512,6 +512,15 @@ mkdir -p $N
 mount -t erofs -o ro$IMGOPT "$SYSIMG" $N 2>/dev/null ||
 	mount -o ro$IMGOPT "$SYSIMG" $N || fail "mount system $SYSIMG"
 [ -x $N/system/bin/init ] || fail "system.img has no /system/bin/init"
+# /metadata: Android 17's aconfigd keeps its flag storage there (init's
+# early-init mkdir fails on a read-only one, and the new flag API then throws:
+# system_server died in AdvancedProtectionService); Android 16 did without.
+# A directory next to the images, bind-mounted; init.rc (below) labels it.
+if [ -d $N/metadata ] && mkdir -p "$G/metadata" && mount --bind "$G/metadata" $N/metadata; then
+	log "metadata: $G/metadata"
+else
+	log "metadata: not mounted"
+fi
 for p in product system_ext; do
 	[ -f "$G/$p.img" ] && [ -d $N/$p ] && [ ! -L $N/$p ] &&
 		{ mount -t erofs -o ro,loop "$G/$p.img" $N/$p 2>/dev/null ||
@@ -854,10 +863,12 @@ mkdir -p $D/gsi
 # - our /proc/cmdline was made before the policy was loaded, so it has the
 #   ramdisk's label: relabel it first thing (the vendor's file_contexts) so
 #   its readers (misctrl, kcmdlinectrl, ...) may read it
+# - /metadata (above) is a plain directory on our data file system, unlabeled
+#   until init relabels it (metadata_file), before aconfigd's mkdirs there
 R=$N/system/etc/init/hw/init.rc
 if grep -q "^on early-init$" $R 2>/dev/null; then
 	sed 's/setprop sys.use_memfd false/setprop sys.use_memfd true/
-		s/^on early-init$/&\n    setprop sys.use_memfd true\n    restorecon \/proc\/cmdline/' $R > $D/gsi/init.rc &&
+		s/^on early-init$/&\n    setprop sys.use_memfd true\n    restorecon \/proc\/cmdline\n    restorecon \/metadata/' $R > $D/gsi/init.rc &&
 		mount --bind $D/gsi/init.rc $R && log "init.rc: sys.use_memfd true, cmdline relabelled"
 fi
 cat > $D/gsi/modprobe <<EOT
