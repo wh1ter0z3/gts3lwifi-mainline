@@ -54,7 +54,7 @@
 #                     permissive (default): also lock it in the kernel
 #                     (selinux.permissive_lock), since the init of a user
 #                     build switches to enforcing whatever androidboot.selinux
-#                     says, and our vendor policy isn't made for any GSI
+#                     says, and the open vendor's policy isn't made for any GSI
 #   gsi.usb=net|android
 #                     net (default): USB is our NCM debug link, Android's own
 #                     gadget is kept off it; android: no debug link, USB is
@@ -515,9 +515,17 @@ mount -t erofs -o ro$IMGOPT "$SYSIMG" $N 2>/dev/null ||
 # /metadata: Android 17's aconfigd keeps its flag storage there (init's
 # early-init mkdir fails on a read-only one, and the new flag API then throws:
 # system_server died in AdvancedProtectionService); Android 16 did without.
-# A directory next to the images, bind-mounted; init.rc (below) labels it.
-if [ -d $N/metadata ] && mkdir -p "$G/metadata" && mount --bind "$G/metadata" $N/metadata; then
-	log "metadata: $G/metadata"
+# <dir>/metadata.img (a small ext4 image the installer makes) when there is
+# one: Android's first-boot relabel of /data stays out of a file system of its
+# own, while it relabels a directory's contents as data (apexd and gsid then
+# fail on theirs). Else a directory next to the images, bind-mounted. init.rc
+# (below) labels it.
+if [ ! -d $N/metadata ]; then
+	log "metadata: none in this system"
+elif [ -f "$G/metadata.img" ] && mount -t ext4 -o loop,noatime "$G/metadata.img" $N/metadata; then
+	log "metadata: $G/metadata.img"
+elif mkdir -p "$G/metadata" && mount --bind "$G/metadata" $N/metadata; then
+	log "metadata: $G/metadata (a directory: Android relabels it with /data)"
 else
 	log "metadata: not mounted"
 fi
@@ -863,7 +871,7 @@ mkdir -p $D/gsi
 # - our /proc/cmdline was made before the policy was loaded, so it has the
 #   ramdisk's label: relabel it first thing (the vendor's file_contexts) so
 #   its readers (misctrl, kcmdlinectrl, ...) may read it
-# - /metadata (above) is a plain directory on our data file system, unlabeled
+# - /metadata (above) is a plain directory on the data file system, unlabeled
 #   until init relabels it (metadata_file), before aconfigd's mkdirs there
 R=$N/system/etc/init/hw/init.rc
 if grep -q "^on early-init$" $R 2>/dev/null; then
@@ -873,8 +881,8 @@ if grep -q "^on early-init$" $R 2>/dev/null; then
 fi
 # LineageOS's LiveDisplay: the GSI's own policy labels its services
 # (hal_lineage_livedisplay_service) and lets hal_lineage_livedisplay_server
-# register them; our vendor policy, built against AOSP's, can't name that
-# attribute. On a LineageOS GSI, a copy of the vendor policy with our HAL's
+# register them; the open vendor's policy, built against AOSP's, can't name that
+# attribute. On a LineageOS GSI, a copy of the vendor policy with the HAL's
 # domain added to it (the policy is compiled at boot); on another GSI the
 # HAL doesn't start (its rc waits for ro.lineage.version).
 V=$N/vendor/etc/selinux/vendor_sepolicy.cil
