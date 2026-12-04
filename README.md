@@ -8,7 +8,7 @@ Mainline Linux / postmarketOS on the Galaxy Tab S3. One build runs on both model
 
 **Latest:** [dual boot test 4](https://github.com/wh1ter0z3/gts3lwifi-mainline/releases/tag/dualboot-test4) — one setup script, five setups (Nura, Android, LineageOS, alone or side by side), all of the internal storage, full-disk encryption, a 20 times faster install.
 
-> **Android: use LineageOS 24.** Our open Android (our open vendor plus a GSI) is a work in progress, paused, and **not ready for daily use**
+> **Android: for daily use, take LineageOS 24.** Our open Android (our open vendor plus a GSI, on the mainline kernel) is back in work: LineageOS 23.2 now runs on it with SELinux enforcing, fingerprint, hardware keystore and Widevine L1, but so far only on a board without a screen, and it isn't released yet ([status](#android-lineageos-232-on-our-open-vendor)).
 
 **Community:** [XDA thread](https://xdaforums.com/t/os-kernel-linux-7-3-t820-t825-mainline-linux-nura-postmarketos-plasma-android-lineageos-dual-boot.4809979/), [Telegram group](https://t.me/+J_vEuef2Xk1iZGE9) for chat, quick help and testing. Bugs and test results go to [GitHub issues](https://github.com/wh1ter0z3/gts3lwifi-mainline/issues), so they don't get lost in the chat.
 
@@ -40,9 +40,40 @@ Both Androids keep Nura, so the choice is only which Android:
 | Hardware | GPU, hardware video, audio, Wi-Fi, Bluetooth, sensors, cameras, GPS; **tested on a board without a screen**, so the display is unproven | a finished ROM developed on a working tablet, so its display and hardware are known to work; only the dual boot part is new |
 | Switching | `gts3-boot` from either system, or lk2nd's menu | lk2nd's menu through the recovery path |
 
-**Take LineageOS 24.** Our open Android is unfinished and its work is paused:
-on real tablets touch doesn't follow the screen's rotation, among other
-problems. Try it only to test the open vendor, not as an Android to use.
+**Take LineageOS 24.** The open Android in test 4 is unfinished: on real
+tablets touch doesn't follow the screen's rotation, among other problems. Try
+it only to test the open vendor, not as an Android to use. Its newer state
+(not released yet) is below.
+
+## Android: LineageOS 23.2 on our open vendor
+
+Work in progress since 2026-12-02: MisterZtr's LineageOS 23.2 GSI (Android
+16, TrebleDroid based) on our open vendor
+([android_device_samsung_gts3](https://github.com/wh1ter0z3/android_device_samsung_gts3))
+and this kernel (linux r29), started by gsi-init (`gsi` branch). Tested on an
+SM-T820 **board without its panel**, Android on the microSD card. Not in a
+release yet.
+
+| | State |
+|---|---|
+| SELinux | enforcing |
+| Stability | 25,000-event monkey soak and 33 h uptime without a crash or ANR |
+| Deep sleep | 0.8 % awake over 25 h on battery |
+| GPU, hardware video | Mesa freedreno; H.264, HEVC, VP8, VP9 decode, H.264 encode |
+| Audio | speakers with the stock-like tuning (as on Nura), built-in mics |
+| Wi-Fi, Bluetooth | 5 GHz, country from the tablet's sales code; Bluetooth on |
+| Sensors, GPS, cameras | accelerometer, gyroscope, magnetometer, light; GNSS HAL; both cameras take photos |
+| Battery, performance, thermal | level and charging; Pixel's power HAL (touch and launch boosts) and thermal HAL |
+| Clock | right from boot (the RTC can't be set; the offset is shared with Nura) |
+| **Fingerprint** | enrolled in Settings, unlocks the lock screen |
+| **Hardware keystore, gatekeeper** | keys and the PIN in TrustZone, like stock |
+| **Widevine** | reports L1; content that needs the secure video path (often HD) won't play, mainline has none for this chip |
+| Not tested yet | the panel, touch and S-Pen, headphones, Bluetooth pairing, MTP, a GPS fix, LTE on the SM-T825 |
+| Not done | hall sensor (cover), Vulkan |
+
+The vendor image stays free of Samsung's files: the fingerprint, keystore,
+gatekeeper and Widevine parts are the tablet's own, copied from its stock
+firmware into the vendor image at install time (`tzkit/` in the vendor tree).
 
 ## Models
 
@@ -103,7 +134,7 @@ Works = tested on hardware. Details and test notes are in `docs/`.
 | Grip sensor (SM-T825) | Not yet | test DT `dts/test/test-sar.dts`; nothing reads it without the modem |
 | **Software** | | |
 | postmarketOS with Plasma (Wayland) | Works | installed on the eMMC behind lk2nd; build and install it yourself, Plasma or console: [install-pmbootstrap](docs/install-pmbootstrap.md) (our original manual install: [pmos-install](docs/pmos-install.md)) |
-| TrustZone: fingerprint, Widevine L1 | Fingerprint works on Nura; Widevine L1 on Android (test) | Samsung's TrustZone apps load and run on mainline through our open `libQSEEComAPI` ([trustzone](docs/trustzone.md)). **Fingerprint** (Egis ET510, Home key): works on Nura through fprintd (enrol in Plasma's settings, unlock the lock screen; Samsung's HAL runs in `gts3-fpd` through libhybris, its libraries copied from the tablet's own stock system by the installer) and on Android with Samsung's HAL; both need linux r24+ for the 64-bit common library the fingerprint TA needs (the old "42") ([fingerprint](docs/fingerprint.md)). **Widevine**: L1 works on Android in a test setup since linux r25 (provisioned, L1 license, SD test video decrypted and decoded; HD needs the secure video path); L3 works today in Waydroid and Flatpak Firefox ([widevine](docs/widevine.md)) |
+| TrustZone: fingerprint, keystore, Widevine L1 | Fingerprint works on Nura and on our Android; hardware keystore and Widevine L1 on our Android (not released) | Samsung's TrustZone apps load and run on mainline through our open `libQSEEComAPI` ([trustzone](docs/trustzone.md)). **Fingerprint** (Egis ET510, Home key): works on Nura through fprintd (enrol in Plasma's settings, unlock the lock screen; Samsung's HAL runs in `gts3-fpd` through libhybris, its libraries copied from the tablet's own stock system by the installer) and on our Android (LineageOS 23.2, enrol in Settings, lock screen unlock; LineageOS's AIDL HAL over Samsung's); both need linux r24+ for the 64-bit common library the fingerprint TA needs (the old "42") ([fingerprint](docs/fingerprint.md)). **Keystore and gatekeeper**: on our Android, keys and the PIN live in TrustZone (Samsung's skeymast app), as on stock. **Widevine**: L1 on our Android, installed from the tablet's stock firmware (a December test setup was provisioned, got an L1 license and decrypted and decoded an SD test video; HD needs the secure video path); L3 works today in Waydroid and Flatpak Firefox ([widevine](docs/widevine.md)) |
 | Hardware encryption (eMMC ICE) | Works | the eMMC's inline crypto engine (ICE v2.1) through blk-crypto: fscrypt with `inlinecrypt` runs on it, in the standard AES-256-XTS format; kernel r16, tested on an SM-T820. Nothing is encrypted by default yet, and the dual boot layout's loop devices don't pass it through ([encryption](docs/encryption.md)) |
 | Waydroid (Android 13) | Works | Android apps on Linux, GPU-accelerated; an extra, not a stock Android replacement; optional `-waydroid` subpackage ([waydroid](docs/waydroid.md)) |
 
