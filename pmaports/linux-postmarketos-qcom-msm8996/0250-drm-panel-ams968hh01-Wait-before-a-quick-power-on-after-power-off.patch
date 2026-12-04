@@ -1,0 +1,77 @@
+From: psigod <psigod@example.com>
+Date: Fri, 4 Dec 2026 20:20:00 +0530
+Subject: [PATCH] drm/panel: ams968hh01: Wait before a quick power-on after a
+ power-off
+
+OrangeFox's first DRM commit powers the panel off and on again within
+about 15 ms. The DDI raises TCON_RDY after that but answers no DSI
+read until enable, so the init sequence (gamma, ACL, ELVSS) is lost
+and the picture stays washed out until the screen is turned off and on
+again (issue #31; Nura's compositor never cycles it that fast). Stock
+sleeps 25 ms after the supply goes off and never cycles quickly.
+
+Power-off now waits the stock 25 ms and notes the time; prepare waits
+until the panel has been off for min_off_ms (module parameter, default
+500) and says so.
+
+Signed-off-by: psigod <psigod@example.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+--- a/drivers/gpu/drm/panel/panel-samsung-ams968hh01.c
++++ b/drivers/gpu/drm/panel/panel-samsung-ams968hh01.c
+@@ -59,6 +59,7 @@
+ 	bool hbm_valid;
+ 	unsigned int hbm;	/* HBM step used at the top level, 0 = off */
+ 	bool hbm_on;		/* HBM ELVSS (B0 70) set since the last reset */
++	ktime_t off_time;	/* when it was last powered off, 0: not since probe */
+ 	u8 elvss_normal;	/* B0 70 outside HBM */
+ 	u8 elvss_hbm;		/* B0 70 in HBM */
+ 	u8 hbm_gamma[AMS968HH01_HBM_STEPS][1 + AMS968HH01_GAMMA_LEN];
+@@ -171,6 +172,18 @@
+ module_param(init_delay_ms, uint, 0444);
+ MODULE_PARM_DESC(init_delay_ms, "Extra wait after TCON_RDY before sending the init sequence");
+ 
++/*
++ * A modeset right after the panel came on (OrangeFox's GUI taking over the
++ * boot console, 5 s after boot) powered it off and on again within 15 ms.
++ * The DDI then raised TCON_RDY but answered no command until display-on,
++ * so the init sequence (gamma, ACL, ELVSS) was lost and the picture stayed
++ * washed out until the next screen off/on (issue #31). Stock never cycles
++ * it that fast: keep it off for a while first.
++ */
++static unsigned int min_off_ms = 500;
++module_param(min_off_ms, uint, 0444);
++MODULE_PARM_DESC(min_off_ms, "Least time the panel stays powered off before it is powered on again");
++
+ static int dual_dsi = 0x06;
+ module_param(dual_dsi, int, 0444);
+ MODULE_PARM_DESC(dual_dsi, "Value written to B1 at offset 0x51 (vendor: 0x06, 'dual dsi setting')");
+@@ -1096,7 +1109,8 @@
+ 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+ 	usleep_range(5000, 6000);
+ 	regulator_disable(ctx->vdd);
+-	msleep(10);
++	msleep(25);	/* stock: supply-post-off-sleep 25 */
++	ctx->off_time = ktime_get();
+ }
+ 
+ static int ams968hh01_prepare(struct drm_panel *panel)
+@@ -1108,6 +1122,16 @@
+ 
+ 	ctx->temp_band = ams968hh01_temp_band(ctx);
+ 
++	if (ctx->off_time) {
++		s64 off = ktime_ms_delta(ktime_get(), ctx->off_time);
++
++		if (off < min_off_ms) {
++			dev_info(panel->dev, "off for %lld ms only, waiting %lld ms more\n",
++				 off, min_off_ms - off);
++			msleep(min_off_ms - off);
++		}
++	}
++
+ 	ret = regulator_enable(ctx->vdd);
+ 	if (ret)
+ 		return ret;
+-- 
+2.53.0

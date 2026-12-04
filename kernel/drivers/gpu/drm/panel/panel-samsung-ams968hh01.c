@@ -59,6 +59,7 @@ struct ams968hh01 {
 	bool hbm_valid;
 	unsigned int hbm;	/* HBM step used at the top level, 0 = off */
 	bool hbm_on;		/* HBM ELVSS (B0 70) set since the last reset */
+	ktime_t off_time;	/* when it was last powered off, 0: not since probe */
 	u8 elvss_normal;	/* B0 70 outside HBM */
 	u8 elvss_hbm;		/* B0 70 in HBM */
 	u8 hbm_gamma[AMS968HH01_HBM_STEPS][1 + AMS968HH01_GAMMA_LEN];
@@ -170,6 +171,18 @@ MODULE_PARM_DESC(late_init, "After display-on, send the whole init sequence agai
 static unsigned int init_delay_ms;
 module_param(init_delay_ms, uint, 0444);
 MODULE_PARM_DESC(init_delay_ms, "Extra wait after TCON_RDY before sending the init sequence");
+
+/*
+ * A modeset right after the panel came on (OrangeFox's GUI taking over the
+ * boot console, 5 s after boot) powered it off and on again within 15 ms.
+ * The DDI then raised TCON_RDY but answered no command until display-on,
+ * so the init sequence (gamma, ACL, ELVSS) was lost and the picture stayed
+ * washed out until the next screen off/on (issue #31). Stock never cycles
+ * it that fast: keep it off for a while first.
+ */
+static unsigned int min_off_ms = 500;
+module_param(min_off_ms, uint, 0444);
+MODULE_PARM_DESC(min_off_ms, "Least time the panel stays powered off before it is powered on again");
 
 static int dual_dsi = 0x06;
 module_param(dual_dsi, int, 0444);
@@ -1096,7 +1109,8 @@ static void ams968hh01_power_off(struct ams968hh01 *ctx)
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 	usleep_range(5000, 6000);
 	regulator_disable(ctx->vdd);
-	msleep(10);
+	msleep(25);	/* stock: supply-post-off-sleep 25 */
+	ctx->off_time = ktime_get();
 }
 
 static int ams968hh01_prepare(struct drm_panel *panel)
@@ -1107,6 +1121,16 @@ static int ams968hh01_prepare(struct drm_panel *panel)
 	ktime_t t0;
 
 	ctx->temp_band = ams968hh01_temp_band(ctx);
+
+	if (ctx->off_time) {
+		s64 off = ktime_ms_delta(ktime_get(), ctx->off_time);
+
+		if (off < min_off_ms) {
+			dev_info(panel->dev, "off for %lld ms only, waiting %lld ms more\n",
+				 off, min_off_ms - off);
+			msleep(min_off_ms - off);
+		}
+	}
 
 	ret = regulator_enable(ctx->vdd);
 	if (ret)
