@@ -1,0 +1,61 @@
+From: psigod <psigod@example.com>
+Date: Fri, 4 Dec 2026 17:00:00 +0530
+Subject: [PATCH] media: venus: End the session of an instance closed before
+ its buffers were used
+
+REQBUFS starts the firmware session (queue_setup), and the session ends
+when the last buffer is cleaned up (buf_cleanup, buf_count reaching
+zero). DMABUF buffers are only initialized when they are first queued,
+so an instance that requested buffers and is closed before queueing any
+has no buffer to clean up, and its session is never ended. The firmware
+keeps at most 16 sessions: after 16 such instances it refuses every new
+one ("Max [16] number of sessions reached"), REQBUFS fails, and no
+decoder or encoder starts until the next boot.
+
+Android's codec users hit this all the time: a codec that is created,
+configured, started and released without input (capability probes:
+Firefox creates dozens when a page plays media; Android's own
+MediaCodecList checks) leaks one session each.
+
+When an instance is closed with a session but without initialized
+buffers, end the session there.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/media/platform/qcom/venus/vdec.c | 9 +++++++++
+ drivers/media/platform/qcom/venus/venc.c | 4 ++++
+ 2 files changed, 13 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/venus/vdec.c b/drivers/media/platform/qcom/venus/vdec.c
+--- a/drivers/media/platform/qcom/venus/vdec.c
++++ b/drivers/media/platform/qcom/venus/vdec.c
+@@ -1844,6 +1844,14 @@ static int vdec_close(struct file *file)
+ 
+ 	vdec_pm_get(inst);
+ 	cancel_work_sync(&inst->delayed_process_work);
++	/*
++	 * REQBUFS starts the session and the last buffer's cleanup ends it.
++	 * DMABUF buffers are only initialized when first queued: an instance
++	 * closed before queueing any has none to clean up, so end its session
++	 * here, or the firmware runs out of sessions (16).
++	 */
++	if (!inst->buf_count && inst->state != INST_UNINIT)
++		vdec_session_release(inst);
+ 	venus_close_common(inst, file);
+ 	ida_destroy(&inst->dpb_ids);
+ 	vdec_pm_put(inst, false);
+diff --git a/drivers/media/platform/qcom/venus/venc.c b/drivers/media/platform/qcom/venus/venc.c
+--- a/drivers/media/platform/qcom/venus/venc.c
++++ b/drivers/media/platform/qcom/venus/venc.c
+@@ -1537,6 +1537,9 @@ static int venc_close(struct file *file)
+ 	struct venus_inst *inst = to_inst(file);
+ 
+ 	venc_pm_get(inst);
++	/* as in vdec_close: a session without initialized buffers */
++	if (!inst->buf_count && inst->state != INST_UNINIT)
++		venc_release_session(inst);
+ 	venus_close_common(inst, file);
+ 	inst->enc_state = VENUS_ENC_STATE_DEINIT;
+ 	venc_pm_put(inst, false);
+-- 
+2.53.0

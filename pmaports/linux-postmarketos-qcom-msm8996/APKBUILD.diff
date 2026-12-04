@@ -9,7 +9,7 @@ index 601fa9f44e..6e8c5503ec 100644
 -pkgver=6.19.5
 -pkgrel=0
 +pkgver=7.3.1
-+pkgrel=29
++pkgrel=30
  pkgdesc="Kernel close to mainline with extra patches for Qualcomm MSM8996 devices"
  arch="aarch64"
  _carch="arm64"
@@ -18,7 +18,7 @@ index 601fa9f44e..6e8c5503ec 100644
  license="GPL-2.0-only"
  options="!strip !check !tracedeps
  	pmb:cross-native
-@@ -28,16 +28,282 @@ makedepends="
+@@ -28,16 +28,283 @@ makedepends="
  "
  
  # Source
@@ -289,6 +289,7 @@ index 601fa9f44e..6e8c5503ec 100644
 +	0245-usb-dwc3-gadget-keep-the-system-awake-while-a-host-is-connected.patch
 +	0246-mm-memfd-label-memfds-like-ashmem-for-Android-16-s-policy.patch
 +	0247-cgroup-v1-let-CAP_SYS_NICE-move-other-tasks-between-groups.patch
++	0248-media-venus-End-the-session-of-an-instance-closed-before-its-buffers.patch
  "
 -builddir="$srcdir/linux-$_tag"
 +builddir="$srcdir/linux-$pkgver"
@@ -304,7 +305,7 @@ index 601fa9f44e..6e8c5503ec 100644
  }
  
  build() {
-@@ -61,6 +327,268 @@ package() {
+@@ -61,6 +328,269 @@ package() {
  		INSTALL_DTBS_PATH="$pkgdir"/boot/dtbs
  }
  sha512sums="
@@ -574,4 +575,5 @@ index 601fa9f44e..6e8c5503ec 100644
 +b1a65fb53d2882c13a862cb7d3817af37fe49d4485fe6aff43d40baf42484edbbe4d36505e8e17dd74aaccbd17135ae5a82e8e372922fcc6e4b1be591f48e304  0245-usb-dwc3-gadget-keep-the-system-awake-while-a-host-is-connected.patch
 +f8079077258e0e176f7d0020bd840be01ba53fcbaeb22461068cb333ebd779b0197abce4abe31eff3e93db7f4ab0ed2ce4413ce29743108d22bc3c3f1c4be231  0246-mm-memfd-label-memfds-like-ashmem-for-Android-16-s-policy.patch
 +72cb88483757a603fe0b82519faed3c806f7101ba0799808a4c15feaacb71940379258c0f242ba72aa92f328910527c1e516ea5906a899f9187b3cc8a0040c70  0247-cgroup-v1-let-CAP_SYS_NICE-move-other-tasks-between-groups.patch
++819f4856a14ac029767e3e3ec16337e27eabee8d2da8361be5f33d3110c5a79ff33d56b93b6bca1a24a21a6299dd743515f67dc1dc14673f846336ae45b40344  0248-media-venus-End-the-session-of-an-instance-closed-before-its-buffers.patch
  "

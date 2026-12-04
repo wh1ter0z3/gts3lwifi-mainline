@@ -2,7 +2,7 @@
 
 The patches of `pmaports/linux-postmarketos-qcom-msm8996`, sorted. `m001`-`m071` come from the MSM8996 community's tree (postmarketOS's msm8996 kernel; other boards, SMBCHG charger, haptics, sensor manager) and are listed only at the end. `0001`-`0236` are ours. A sort by subject and files, not a review: each patch still needs checking against current mainline before it is sent.
 
-## A. Generic MSM8996 / Qualcomm fixes in upstream drivers (79)
+## A. Generic MSM8996 / Qualcomm fixes in upstream drivers (80)
 
 Bugs and missing features in drivers every MSM8996 (and often MSM8998/SDM660) device uses. The first candidates for linux-arm-msm and the subsystem lists.
 
@@ -40,6 +40,9 @@ Bugs and missing features in drivers every MSM8996 (and often MSM8998/SDM660) de
 - `0212` media: venus: vdec: Smallest placeholder for an
 - `0213` media: venus: vdec: Parameter sets in front of the
 - `0214` media: venus: vdec: Keep the session across dma-buf
+- `0248` media: venus: End the session of an instance closed before
+  its buffers were used (the firmware's 16 sessions leaked: no decoder
+  or encoder started after Firefox's codec probes until a reboot)
 - `0215` media: venus: vdec: Keep the visible rectangle across
 - `0216` media: venus: vdec: Visible size from the H.264 SPS
 - `0217` media: venus: Drop the delayed capture buffers with the
