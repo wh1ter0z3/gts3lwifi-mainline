@@ -67,7 +67,7 @@ release yet.
 | Clock | right from boot (the RTC can't be set; the offset is shared with Nura) |
 | **Fingerprint** | enrolled in Settings, unlocks the lock screen |
 | **Hardware keystore, gatekeeper** | keys and the PIN in TrustZone, like stock |
-| **Widevine** | reports L1; content that needs the secure video path (often HD) won't play, mainline has none for this chip |
+| **Widevine** | **L1, plays**: Google's Widevine test streams in an ExoPlayer app (the player most streaming apps use), SD 854x380 and HD 1280x570 on the hardware decoder, no dropped frames; Firefox plays Widevine too (it only asks for L3). Content whose licence demands hardware-secure decoding (often premium HD) fails after its clear intro: that needs the secure video path, which mainline doesn't have for this chip |
 | Not tested yet | the panel, touch and S-Pen, headphones, Bluetooth pairing, MTP, a GPS fix, LTE on the SM-T825 |
 | Not done | hall sensor (cover), Vulkan |
 
@@ -134,7 +134,7 @@ Works = tested on hardware. Details and test notes are in `docs/`.
 | Grip sensor (SM-T825) | Not yet | test DT `dts/test/test-sar.dts`; nothing reads it without the modem |
 | **Software** | | |
 | postmarketOS with Plasma (Wayland) | Works | installed on the eMMC behind lk2nd; build and install it yourself, Plasma or console: [install-pmbootstrap](docs/install-pmbootstrap.md) (our original manual install: [pmos-install](docs/pmos-install.md)) |
-| TrustZone: fingerprint, keystore, Widevine L1 | Fingerprint works on Nura and on our Android; hardware keystore and Widevine L1 on our Android (not released) | Samsung's TrustZone apps load and run on mainline through our open `libQSEEComAPI` ([trustzone](docs/trustzone.md)). **Fingerprint** (Egis ET510, Home key): works on Nura through fprintd (enrol in Plasma's settings, unlock the lock screen; Samsung's HAL runs in `gts3-fpd` through libhybris, its libraries copied from the tablet's own stock system by the installer) and on our Android (LineageOS 23.2, enrol in Settings, lock screen unlock; LineageOS's AIDL HAL over Samsung's); both need linux r24+ for the 64-bit common library the fingerprint TA needs (the old "42") ([fingerprint](docs/fingerprint.md)). **Keystore and gatekeeper**: on our Android, keys and the PIN live in TrustZone (Samsung's skeymast app), as on stock. **Widevine**: L1 on our Android, installed from the tablet's stock firmware (a December test setup was provisioned, got an L1 license and decrypted and decoded an SD test video; HD needs the secure video path); L3 works today in Waydroid and Flatpak Firefox ([widevine](docs/widevine.md)) |
+| TrustZone: fingerprint, keystore, Widevine L1 | Fingerprint works on Nura and on our Android; hardware keystore and Widevine L1 on our Android (not released) | Samsung's TrustZone apps load and run on mainline through our open `libQSEEComAPI` ([trustzone](docs/trustzone.md)). **Fingerprint** (Egis ET510, Home key): works on Nura through fprintd (enrol in Plasma's settings, unlock the lock screen; Samsung's HAL runs in `gts3-fpd` through libhybris, its libraries copied from the tablet's own stock system by the installer) and on our Android (LineageOS 23.2, enrol in Settings, lock screen unlock; LineageOS's AIDL HAL over Samsung's); both need linux r24+ for the 64-bit common library the fingerprint TA needs (the old "42") ([fingerprint](docs/fingerprint.md)). **Keystore and gatekeeper**: on our Android, keys and the PIN live in TrustZone (Samsung's skeymast app), as on stock. **Widevine**: L1 on our Android, installed from the tablet's stock firmware: provisioned and licensed by Google's servers, it plays Widevine SD and HD test streams in ExoPlayer and in Firefox (content that requires hardware-secure decoding needs the secure video path, missing on mainline); L3 works today in Waydroid and Flatpak Firefox ([widevine](docs/widevine.md)) |
 | Hardware encryption (eMMC ICE) | Works | the eMMC's inline crypto engine (ICE v2.1) through blk-crypto: fscrypt with `inlinecrypt` runs on it, in the standard AES-256-XTS format; kernel r16, tested on an SM-T820. Nothing is encrypted by default yet, and the dual boot layout's loop devices don't pass it through ([encryption](docs/encryption.md)) |
 | Waydroid (Android 13) | Works | Android apps on Linux, GPU-accelerated; an extra, not a stock Android replacement; optional `-waydroid` subpackage ([waydroid](docs/waydroid.md)) |
 
@@ -143,6 +143,10 @@ Works = tested on hardware. Details and test notes are in `docs/`.
 Fixed or added after dual boot test 4 (2026-11-24); they ship in the next
 test release:
 
+- **Video decoding after codec probes** (kernel r30, patch 0248): a codec
+  opened and closed without decoding anything (Firefox and other apps probe
+  dozens) never freed its slot in the video firmware, and after 16 of them no
+  video decoded or encoded until a restart. Fixed: Firefox plays again.
 - **Charging screen like stock**: switched on by the charger, the tablet only
   charges and shows the level; holding the power key starts the system,
   unplugging switches it off (device package r30, lk2nd patch 0007)
