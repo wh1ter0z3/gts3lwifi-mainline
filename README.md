@@ -6,9 +6,9 @@ Mainline Linux / postmarketOS on the Galaxy Tab S3. One build runs on both model
 
 **Install it:** [the install guide](docs/install.md): from test 5, a zip for Android or Nura that installs in the recovery like any ROM; the setup script for Windows or Linux is still there: [install-script.md](docs/install-script.md).
 
-**Latest:** [dual boot test 4](https://github.com/wh1ter0z3/gts3lwifi-mainline/releases/tag/dualboot-test4) — one setup script, five setups (Nura, Android, LineageOS, alone or side by side), all of the internal storage, full-disk encryption, a 20 times faster install.
+**Latest:** [test5](https://github.com/wh1ter0z3/gts3lwifi-mainline/releases/tag/test5): Android or Nura, each a zip you install in TWRP or OrangeFox like any ROM, no PC needed; both side by side from the same two zips. The Android is LineageOS 24 on the open vendor and this kernel, with SELinux enforcing, fingerprint, hardware keystore, Widevine L1 and Samsung's screen modes ([release notes](docs/release-notes-test5.md)).
 
-> **Android: for daily use, take LineageOS 24.** Our open Android (our open vendor plus a GSI, on the mainline kernel) is back in work: LineageOS 23.2 now runs on it with SELinux enforcing, fingerprint, hardware keystore and Widevine L1, but it isn't released yet ([status](#android-lineageos-232-on-our-open-vendor)).
+> **Android:** test 5's Android has been tested so far on a board without a screen. For an Android already proven on real screens, [Jayden's LineageOS 24](https://github.com/jaydens-tasty-slop/tabs3-lineageos/releases) runs Samsung's 3.18 kernel, alone or next to Nura ([lineage-dual-boot-install.md](docs/lineage-dual-boot-install.md)).
 
 **Testing note:** the developer's own SM-T820 is a bare board without its display panel, so what this page reports as tested on it doesn't cover the screen, touch or S-Pen; those come from testers with complete tablets.
 
@@ -19,53 +19,45 @@ Mainline Linux / postmarketOS on the Galaxy Tab S3. One build runs on both model
 - Boot chain: Samsung S-Boot -> lk2nd -> Linux
 - Kernel: Linux 7.3.1 with the [msm8996-mainline](https://gitlab.com/msm8996-mainline/linux) patches rebased
   (see [docs/kernel-7.3.md](docs/kernel-7.3.md)), packaged as postmarketOS `linux-postmarketos-qcom-msm8996`
-  with our patches (`pmaports/`)
+  with the patches in `pmaports/`
 
-## Dual boot (test)
+## Android and Nura (test 5)
 
-Nura (postmarketOS with Plasma) and an Android side by side on internal
-storage, plus OrangeFox on our kernel. lk2nd picks one at every start, and
-they switch without a PC. [How it works](docs/dual-boot.md),
-[what goes where](docs/partitions.md),
-[release notes](docs/release-notes-dualboot-test4.md).
+From test 5 each system is a zip for TWRP or OrangeFox
+([install guide](docs/install.md), [release notes](docs/release-notes-test5.md)):
 
-Both Androids keep Nura, so the choice is only which Android:
+| Zip | Installs |
+|---|---|
+| `gts3-test5-android.zip` | Android: LineageOS 24 (Android 17, eyzner's vanilla GSI) on the open vendor and this kernel |
+| `gts3-test5-nura.zip` | Nura (postmarketOS with Plasma); with the Android zip next to it, both side by side |
+| `gts3-flash-gsi.zip` | another GSI (Android 15 to 17) onto Android's system partition only, as on a Treble phone |
 
-| | **Our open Android** | **LineageOS 24** |
-|---|---|---|
-| Install | [dual-boot-install.md](docs/dual-boot-install.md) | [lineage-dual-boot-install.md](docs/lineage-dual-boot-install.md) |
-| What you install | our release zip plus a GSI you pick ([TrebleDroid's](https://github.com/TrebleDroid/treble_experimentations/releases) is what we test) | the [LineageOS 24 zip](https://github.com/jaydens-tasty-slop/tabs3-lineageos/releases), unchanged, plus our small add-on |
-| Android version | any arm64 A/B GSI: 15, 16 or 17 | Android 17 |
-| Kernel | our mainline Linux 7.3.1, the same one Nura runs | Samsung's 3.18 |
-| Vendor | our open vendor, built from AOSP 15 source, no Samsung blobs | the LineageOS vendor |
-| Updates | swap the GSI yourself; the vendor and kernel come from us | its own updater; our add-on survives it |
-| Hardware | GPU, hardware video, audio, Wi-Fi, Bluetooth, sensors, cameras, GPS; the display is unproven | a finished ROM developed on a working tablet, so its display and hardware are known to work; only the dual boot part is new |
-| Switching | `gts3-boot` from either system, or lk2nd's menu | lk2nd's menu through the recovery path |
+Each zip brings lk2nd (the boot menu, which picks a system at every start)
+and OrangeFox on this kernel. Samsung's partition table is never changed
+([how it works](docs/dual-boot.md), [what goes where](docs/partitions.md)).
+Other setups (your own user name, full-disk encryption, Jayden's LineageOS 24
+next to Nura) come from the setup script: [install-script.md](docs/install-script.md).
 
-**Take LineageOS 24.** The open Android in test 4 is unfinished: on real
-tablets touch doesn't follow the screen's rotation, among other problems. Try
-it only to test the open vendor, not as an Android to use. Its newer state
-(not released yet) is below.
+## Android: LineageOS on the open vendor
 
-## Android: LineageOS 23.2 on our open vendor
-
-Work in progress since 2026-12-02: MisterZtr's LineageOS 23.2 GSI (Android
-16, TrebleDroid based) on our open vendor
+LineageOS GSIs on the open vendor
 ([android_device_samsung_gts3](https://github.com/wh1ter0z3/android_device_samsung_gts3))
-and this kernel (linux r29), started by gsi-init (`gsi` branch). Tested on an
-SM-T820, Android on the microSD card. Not in a
-release yet.
+and this kernel, started by gsi-init (`gsi` branch): MisterZtr's LineageOS
+23.2 (Android 16) from 2026-12-02, eyzner's LineageOS 24 (Android 17, in test
+5) from 2026-12-04. Tested on an SM-T820 board without a screen, Android on
+the microSD card.
 
 | | State |
 |---|---|
 | SELinux | enforcing |
-| Stability | 25,000-event monkey soak and 33 h uptime without a crash or ANR |
-| Deep sleep | 0.8 % awake over 25 h on battery |
+| Stability | LineageOS 23.2: 25,000-event monkey soak and 33 h uptime without a crash or ANR |
+| Deep sleep | LineageOS 23.2: 0.8 % awake over 25 h on battery |
 | GPU, hardware video | Mesa freedreno; H.264, HEVC, VP8, VP9 decode, H.264 encode |
 | Audio | speakers with the stock-like tuning (as on Nura), built-in mics |
 | Wi-Fi, Bluetooth | 5 GHz, country from the tablet's sales code; Bluetooth on |
 | Sensors, GPS, cameras | accelerometer, gyroscope, magnetometer, light; GNSS HAL; both cameras take photos |
 | Battery, performance, thermal | level and charging; Pixel's power HAL (touch and launch boosts) and thermal HAL |
+| Screen modes, brightness | Samsung's mDNIe modes (Adaptive by default, as on stock) under LiveDisplay; automatic brightness with the panel's real luminance |
 | Clock | right from boot (the RTC can't be set; the offset is shared with Nura) |
 | **Fingerprint** | enrolled in Settings, unlocks the lock screen |
 | **Hardware keystore, gatekeeper** | keys and the PIN in TrustZone, like stock |
@@ -73,9 +65,10 @@ release yet.
 | Not tested yet | the panel, touch and S-Pen, headphones, Bluetooth pairing, MTP, a GPS fix, LTE on the SM-T825 |
 | Not done | hall sensor (cover), Vulkan |
 
-The vendor image stays free of Samsung's files: the fingerprint, keystore,
-gatekeeper and Widevine parts are the tablet's own, copied from its stock
-firmware into the vendor image at install time (`tzkit/` in the vendor tree).
+The repositories carry none of Samsung's files: the vendor tree's `tzkit/`
+copies the fingerprint, keystore, gatekeeper and Widevine parts from the
+tablet's stock firmware. Test 5's Android zip has them in its vendor image,
+so that it installs without a PC.
 
 ## Models
 
@@ -88,7 +81,7 @@ only changes the SoC ID, the modem memory and the pins TrustZone may own.
 | Model | State |
 |---|---|
 | SM-T820 (Wi-Fi, `gts3lwifi`) | main target, everything below is tested on it |
-| SM-T825 (LTE, `gts3llte`) | boots to KDE (first report 2026-10-31); an SM-T825Y installed with the dual boot installer boots Nura to Plasma with its panel and touchscreen working (issue #23); on Linux 7.3.1 (current `main` + modem branch) a tester reports a smooth UI, and Wi-Fi and audio working from boot (2026-11-07); modem off in `main` until tested (branch `t825-modem` turns it on, [lte](https://github.com/wh1ter0z3/gts3lwifi-mainline/blob/t825-modem/docs/lte.md)); top speakers left out until checked |
+| SM-T825 (LTE, `gts3llte`) | boots to KDE (first report 2026-10-31); an SM-T825Y installed with the dual boot installer boots Nura to Plasma with its panel and touchscreen working (issue #23); on Linux 7.3.1 (current `main` + modem branch) a tester reports a smooth UI, and Wi-Fi and audio working from boot (2026-11-07); modem off in `main` until tested (branch `lte-test2` turns it on, with the IPA driver for mobile data, [lte](https://github.com/wh1ter0z3/gts3lwifi-mainline/blob/lte-test2/docs/lte.md)); top speakers left out until checked |
 
 ## Status
 
@@ -121,10 +114,10 @@ Works = tested on hardware. Details and test notes are in `docs/`.
 | USB host / OTG, USB 3 | Works | 5 Gbit/s as a host ([usb](docs/usb.md)) |
 | USB-C power (PD) | Works | 5 V / 3 A or 9 V / 1.65 A sink, 5 V / 1.5 A source ([usb](docs/usb.md)) |
 | GPS / GNSS | Works | through geoclue (modem DSP in the main DT, gnss-share `qmi_loc` driver), first fix 2.5-8 min after boot. Off on the SM-T825 until tested ([gnss](docs/gnss.md)) |
-| LTE modem, SIM (SM-T825) | WIP | its stock LTE modem image fits the memory layout both models share; branch `t825-modem` boots it, untested. SIM, registration and SMS should work over QMI/ModemManager; no mobile data: the modem's data path (IPA v2.5) has no mainline driver ([lte](https://github.com/wh1ter0z3/gts3lwifi-mainline/blob/t825-modem/docs/lte.md)) |
+| LTE modem, SIM (SM-T825) | WIP | its stock LTE modem image fits the memory layout both models share; branch `lte-test2` (kernel r91) boots it and adds a port of the IPA v2.x driver, the modem's data path, which probes and sets up the IPA on an SM-T820. SIM, registration, SMS and mobile data over QMI/ModemManager: untested on an SM-T825, a test kit is with the testers ([lte](https://github.com/wh1ter0z3/gts3lwifi-mainline/blob/lte-test2/docs/lte.md)) |
 | **Power** | | |
 | Battery gauge | Works | the percentage scaled like Samsung's so that a full charge shows 100% (the charger often reports full while the gauge reads 90-95%), kept across boots (kernel r22) ([battery](docs/battery.md)) |
-| Charging | Works | Samsung's 4.30 V and temperature limits, up to 2.7 A; opt-in 9 V AFC / QC 2.0; while plugged in the battery shows as charging, as on Android (our `pmaports/upower`); switched on by the charger, it only charges like stock, and holding the power key starts the system (needs lk2nd patch 0007) ([battery](docs/battery.md#switched-on-by-the-charger-the-charging-screen-like-stock)) |
+| Charging | Works | Samsung's 4.30 V and temperature limits, up to 2.7 A; opt-in 9 V AFC / QC 2.0; while plugged in the battery shows as charging, as on Android (`pmaports/upower`); switched on by the charger, it only charges like stock, and holding the power key starts the system (needs lk2nd patch 0007) ([battery](docs/battery.md#switched-on-by-the-charger-the-charging-screen-like-stock)) |
 | Flash LED | Works | as a torch |
 | **Multimedia** | | |
 | Speakers (4), headphones, microphones, headset mic | Works | jack detection and centre button tested on the T820; the speakers sound like stock (the stock speaker processing re-created from measurements) ([audio](docs/audio.md)) |
@@ -136,32 +129,20 @@ Works = tested on hardware. Details and test notes are in `docs/`.
 | Cover (hall) sensor | Not yet | test DT `dts/test/test-hall.dts`, untested; can go into the main DT once tested on a tablet with its cover |
 | Grip sensor (SM-T825) | Not yet | test DT `dts/test/test-sar.dts`; nothing reads it without the modem |
 | **Software** | | |
-| postmarketOS with Plasma (Wayland) | Works | installed on the eMMC behind lk2nd; build and install it yourself, Plasma or console: [install-pmbootstrap](docs/install-pmbootstrap.md) (our original manual install: [pmos-install](docs/pmos-install.md)) |
-| TrustZone: fingerprint, keystore, Widevine L1 | Fingerprint works on Nura and on our Android; hardware keystore and Widevine L1 on our Android (not released) | Samsung's TrustZone apps load and run on mainline through our open `libQSEEComAPI` ([trustzone](docs/trustzone.md)). **Fingerprint** (Egis ET510, Home key): works on Nura through fprintd (enrol in Plasma's settings, unlock the lock screen; Samsung's HAL runs in `gts3-fpd` through libhybris, its libraries copied from the tablet's own stock system by the installer) and on our Android (LineageOS 23.2, enrol in Settings, lock screen unlock; LineageOS's AIDL HAL over Samsung's); both need linux r24+ for the 64-bit common library the fingerprint TA needs (the old "42") ([fingerprint](docs/fingerprint.md)). **Keystore and gatekeeper**: on our Android, keys and the PIN live in TrustZone (Samsung's skeymast app), as on stock. **Widevine**: L1 on our Android, installed from the tablet's stock firmware: provisioned and licensed by Google's servers, it plays Widevine SD and HD test streams in ExoPlayer and in Firefox (content that requires hardware-secure decoding needs the secure video path, missing on mainline); L3 works today in Waydroid and Flatpak Firefox ([widevine](docs/widevine.md)) |
+| postmarketOS with Plasma (Wayland) | Works | installed on the eMMC behind lk2nd; build and install it yourself, Plasma or console: [install-pmbootstrap](docs/install-pmbootstrap.md) (the original manual install: [pmos-install](docs/pmos-install.md)) |
+| TrustZone: fingerprint, keystore, Widevine L1 | Fingerprint works on Nura and on Android; hardware keystore and Widevine L1 on Android (test 5) | Samsung's TrustZone apps load and run on mainline through an open `libQSEEComAPI` ([trustzone](docs/trustzone.md)). **Fingerprint** (Egis ET510, Home key): works on Nura through fprintd (enrol in Plasma's settings, unlock the lock screen; Samsung's HAL runs in `gts3-fpd` through libhybris, its libraries copied from the tablet's own stock system by the installer) and on Android (LineageOS 23.2 and 24, enrol in Settings, lock screen unlock; LineageOS's AIDL HAL over Samsung's); both need linux r24+ for the 64-bit common library the fingerprint TA needs (the old "42") ([fingerprint](docs/fingerprint.md)). **Keystore and gatekeeper**: on Android, keys and the PIN live in TrustZone (Samsung's skeymast app), as on stock. **Widevine**: L1 on Android: provisioned and licensed by Google's servers, it plays Widevine SD and HD test streams in ExoPlayer and in Firefox (content that requires hardware-secure decoding needs the secure video path, missing on mainline); L3 works today in Waydroid and Flatpak Firefox ([widevine](docs/widevine.md)) |
 | Hardware encryption (eMMC ICE) | Works | the eMMC's inline crypto engine (ICE v2.1) through blk-crypto: fscrypt with `inlinecrypt` runs on it, in the standard AES-256-XTS format; kernel r16, tested on an SM-T820. Nothing is encrypted by default yet, and the dual boot layout's loop devices don't pass it through ([encryption](docs/encryption.md)) |
 | Waydroid (Android 13) | Works | Android apps on Linux, GPU-accelerated; an extra, not a stock Android replacement; optional `-waydroid` subpackage ([waydroid](docs/waydroid.md)) |
 
-## In `main` since test 4
+## New in test 5
 
-Fixed or added after dual boot test 4 (2026-11-24); they ship in the next
-test release:
-
-- **Video decoding after codec probes** (kernel r30, patch 0248): a codec
-  opened and closed without decoding anything (Firefox and other apps probe
-  dozens) never freed its slot in the video firmware, and after 16 of them no
-  video decoded or encoded until a restart. Fixed: Firefox plays again.
-- **Charging screen like stock**: switched on by the charger, the tablet only
-  charges and shows the level; holding the power key starts the system,
-  unplugging switches it off (device package r30, lk2nd patch 0007)
-  ([battery](docs/battery.md#switched-on-by-the-charger-the-charging-screen-like-stock)).
-- **Battery percentage at full** scaled like Samsung's (kernel r22, device r31).
-- **Charging status while plugged in** stays "charging", as on Android, so a
-  boot from a weak USB port no longer powers an empty tablet off (`pmaports/upower`).
-- **Bluetooth UART clock leak** on every suspend fixed (kernel r23, patch 0241).
-- **LineageOS layout (option 5)**: after LineageOS restarts to recovery, a
-  normal start goes back to LineageOS (device r32, issue #32).
-- **`tools/sleep-diag.sh`**: measures deep sleep per suspend and lists what
-  stays on after a wake.
+Besides Android and Nura as zips ([release notes](docs/release-notes-test5.md)):
+kernel r32 and device package r32 for Nura: video decoding after codec
+probes (Firefox plays again), the charging screen like stock, the battery
+percentage at full scaled like Samsung's, the charging status while plugged
+in, the Bluetooth UART clock leak per suspend, fingerprint through fprintd,
+issues #31 and #32. `tools/sleep-diag.sh` measures deep sleep per suspend and
+lists what stays on after a wake.
 
 ## Needs testing
 
@@ -192,8 +173,8 @@ from either model help, the SM-T825 most of all:
   limit near the charger, the SM-T825 ([battery](docs/battery.md#battery-temperature-from-the-thermistors-0172-0174)).
 - **Video on the SM-T825**: `tests/venus-stress.sh` (makes its own clips;
   run as root; about an hour, `SOAK=20` shortens it).
-- **The SM-T825's modem** (branch `t825-modem`, not in `main`): that it boots
-  its own LTE image, then SIM, registration and SMS ([test steps](https://github.com/wh1ter0z3/gts3lwifi-mainline/blob/t825-modem/docs/lte.md#test-on-an-sm-t825)).
+- **The SM-T825's modem** (branch `lte-test2`, not in `main`): that it boots
+  its own LTE image, then SIM, registration, SMS and mobile data ([test steps](https://github.com/wh1ter0z3/gts3lwifi-mainline/blob/lte-test2/docs/lte.md#test-on-an-sm-t825)).
 
 ## Layout
 
