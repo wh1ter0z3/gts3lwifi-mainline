@@ -43,8 +43,10 @@ zips in one folder and Install the Nura zip. How to install:
   Bluetooth UART clock leak on every suspend, screen modes (mDNIe) in the
   panel driver, the OrangeFox washed-out screen (#31).
 - Device package r32: the charging screen like stock when the charger
-  switches the tablet on; the battery percentage scaled like Samsung's at
-  full; after LineageOS restarts to recovery, a normal start goes back to it
+  switches the tablet on (it also needs lk2nd patch 0007, which test 5's
+  lk2nd doesn't have yet:
+  [battery](battery.md#switched-on-by-the-charger-the-charging-screen-like-stock));
+  the battery percentage scaled like Samsung's at full; after LineageOS restarts to recovery, a normal start goes back to it
   (#32).
 - **Fingerprint** for the lock screen and sudo (fprintd with the tablet's
   own fingerprint app; Samsung's libraries come from the tablet at install).
