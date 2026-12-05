@@ -1,0 +1,29 @@
+From 23f3305a7ca1b91083093d996a7bb169abadc645 Mon Sep 17 00:00:00 2001
+From: psigod <psigod@example.com>
+Date: Mon, 9 Nov 2026 23:57:06 +0530
+Subject: [PATCH] dmaengine: qcom: bam_dma: Order the metadata write before
+ completion
+
+A client may poll the cookie status without taking the channel lock and
+read the transfer length right after it sees the cookie complete, so the
+length written by bam_update_metadata() must be visible first.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/dma/qcom/bam_dma.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/drivers/dma/qcom/bam_dma.c b/drivers/dma/qcom/bam_dma.c
+index d256826b2..96f70d318 100644
+--- a/drivers/dma/qcom/bam_dma.c
++++ b/drivers/dma/qcom/bam_dma.c
+@@ -698,6 +698,9 @@ static void bam_update_metadata(struct bam_async_desc *async_desc,
+ 		*((u64 *)async_desc->metadata) = len;
+ 		break;
+ 	}
++
++	/* A client may read the length as soon as it sees the cookie done */
++	smp_wmb();
+ }
+ 
+ /**

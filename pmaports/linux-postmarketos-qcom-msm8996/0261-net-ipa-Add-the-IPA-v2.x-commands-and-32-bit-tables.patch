@@ -1,0 +1,433 @@
+From 3c7376183784c1fc128f8299e010eacc24ae63cc Mon Sep 17 00:00:00 2001
+From: psigod <psigod@example.com>
+Date: Tue, 10 Nov 2026 00:00:42 +0530
+Subject: [PATCH] net: ipa: Add the IPA v2.x commands and 32-bit tables
+
+IPA v2.x is a 32-bit design (from Sireesh Kodali's RFC patches 02 and 10,
+checked against the downstream ipa_hw_defs.h):
+- filter and route table entries hold 32-bit rule addresses, and the
+  zero rule is one such entry; ipa_table_entry_size() replaces the fixed
+  64-bit size, and the table area is written through it
+- no hashed tables
+- IP_V{4,6}_{FILTER,ROUTING}_INIT: 32-bit address, then size and IPA
+  offset (12/16 bits for IPv4, 16/16 for IPv6)
+- HDR_INIT_LOCAL: 32-bit address, same flags
+- DMA_SHARED_MEM: size, 32-bit address, local address, flags
+- REGISTER_WRITE: no clear options (always a full pipeline clear)
+- 32-bit DMA mask (the T820 and T825 have RAM above 4 GB)
+
+Unlike the RFC, the filter bitmap keeps bit 0 (global filtering) clear as
+for later versions, so the filter table layout is the same, and the
+IP_PACKET_TAG_STATUS tag keeps bits 63:16, as in the downstream layout.
+ipa_table_exit() now frees the size ipa_table_init() allocated.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/net/ipa/ipa.h       |   2 +-
+ drivers/net/ipa/ipa_cmd.c   | 106 ++++++++++++++++++++++++++++++++++--
+ drivers/net/ipa/ipa_mem.c   |   6 +-
+ drivers/net/ipa/ipa_table.c |  65 +++++++++++++---------
+ drivers/net/ipa/ipa_table.h |   8 +++
+ 5 files changed, 154 insertions(+), 33 deletions(-)
+
+diff --git a/drivers/net/ipa/ipa.h b/drivers/net/ipa/ipa.h
+index 7ef10a4ff..ca0369828 100644
+--- a/drivers/net/ipa/ipa.h
++++ b/drivers/net/ipa/ipa.h
+@@ -81,7 +81,7 @@ struct ipa {
+ 	struct ipa_power *power;
+ 
+ 	dma_addr_t table_addr;
+-	__le64 *table_virt;
++	void *table_virt;
+ 	u32 route_count;
+ 	u32 modem_route_count;
+ 	u32 filter_count;
+diff --git a/drivers/net/ipa/ipa_cmd.c b/drivers/net/ipa/ipa_cmd.c
+index 94bf290ce..0e3165c41 100644
+--- a/drivers/net/ipa/ipa_cmd.c
++++ b/drivers/net/ipa/ipa_cmd.c
+@@ -57,6 +57,18 @@ struct ipa_cmd_hw_ip_fltrt_init {
+ #define IP_FLTRT_FLAGS_NHASH_SIZE_FMASK			GENMASK_ULL(39, 28)
+ #define IP_FLTRT_FLAGS_NHASH_ADDR_FMASK			GENMASK_ULL(55, 40)
+ 
++/* IPA v2.x: 32-bit table address, no hashed table */
++struct ipa_cmd_hw_ip_fltrt_init_v2 {
++	__le32 rules_addr;
++	__le32 flags;
++};
++
++/* Field masks for ipa_cmd_hw_ip_fltrt_init_v2 flags (IPv4 and IPv6) */
++#define IP_FLTRT_V2_FLAGS_V4_SIZE_FMASK			GENMASK(11, 0)
++#define IP_FLTRT_V2_FLAGS_V4_ADDR_FMASK			GENMASK(27, 12)
++#define IP_FLTRT_V2_FLAGS_V6_SIZE_FMASK			GENMASK(15, 0)
++#define IP_FLTRT_V2_FLAGS_V6_ADDR_FMASK			GENMASK(31, 16)
++
+ /* IPA_CMD_HDR_INIT_LOCAL */
+ 
+ struct ipa_cmd_hw_hdr_init_local {
+@@ -65,7 +77,13 @@ struct ipa_cmd_hw_hdr_init_local {
+ 	__le32 reserved;
+ };
+ 
+-/* Field masks for ipa_cmd_hw_hdr_init_local structure fields */
++/* IPA v2.x: 32-bit table address; same flags */
++struct ipa_cmd_hw_hdr_init_local_v2 {
++	__le32 hdr_table_addr;
++	__le32 flags;
++};
++
++/* Field masks for ipa_cmd_hw_hdr_init_local{,_v2} structure fields */
+ #define HDR_INIT_LOCAL_FLAGS_TABLE_SIZE_FMASK		GENMASK(11, 0)
+ #define HDR_INIT_LOCAL_FLAGS_HDR_ADDR_FMASK		GENMASK(27, 12)
+ 
+@@ -80,7 +98,7 @@ struct ipa_cmd_register_write {
+ 	__le16 offset;
+ 	__le32 value;
+ 	__le32 value_mask;
+-	__le32 clear_options;	/* Unused/reserved for IPA v4.0+ */
++	__le32 clear_options;	/* Unused/reserved for IPA v4.0+; absent v2 */
+ };
+ 
+ /* Field masks for ipa_cmd_register_write structure fields */
+@@ -117,6 +135,16 @@ struct ipa_cmd_hw_dma_mem_mem {
+ 	__le64 system_addr;
+ };
+ 
++/* IPA v2.x: 32-bit system address, after the size; same flags */
++struct ipa_cmd_hw_dma_mem_mem_v2 {
++	__le16 reserved;
++	__le16 size;
++	__le32 system_addr;
++	__le16 local_addr;
++	__le16 flags;
++	__le32 padding;
++};
++
+ /* Flag allowing atomic clear of target region after reading data (v4.0+)*/
+ #define DMA_SHARED_MEM_CLEAR_AFTER_READ			GENMASK(15, 15)
+ 
+@@ -137,10 +165,13 @@ struct ipa_cmd_ip_packet_tag_status {
+ /* Immediate command payload */
+ union ipa_cmd_payload {
+ 	struct ipa_cmd_hw_ip_fltrt_init table_init;
++	struct ipa_cmd_hw_ip_fltrt_init_v2 table_init_v2;
+ 	struct ipa_cmd_hw_hdr_init_local hdr_init_local;
++	struct ipa_cmd_hw_hdr_init_local_v2 hdr_init_local_v2;
+ 	struct ipa_cmd_register_write register_write;
+ 	struct ipa_cmd_ip_packet_init ip_packet_init;
+ 	struct ipa_cmd_hw_dma_mem_mem dma_shared_mem;
++	struct ipa_cmd_hw_dma_mem_mem_v2 dma_shared_mem_v2;
+ 	struct ipa_cmd_ip_packet_tag_status ip_packet_tag_status;
+ };
+ 
+@@ -179,7 +210,7 @@ bool ipa_cmd_table_init_valid(struct ipa *ipa, const struct ipa_mem *mem,
+ 	u32 size;
+ 
+ 	size = route ? ipa->route_count : ipa->filter_count + 1;
+-	size *= sizeof(__le64);
++	size *= ipa_table_entry_size(ipa);
+ 
+ 	/* Size must fit in the immediate command field that holds it */
+ 	if (size > size_max) {
+@@ -371,6 +402,35 @@ void ipa_cmd_table_init_add(struct gsi_trans *trans,
+ 
+ 	/* Record the non-hash table offset and size */
+ 	offset += ipa->mem_offset;
++
++	if (ipa->version < IPA_VERSION_3_0) {
++		struct ipa_cmd_hw_ip_fltrt_init_v2 *payload_v2;
++		u32 flags;
++
++		/* No hashed tables; the IPv6 fields are wider */
++		if (opcode == IPA_CMD_IP_V6_FILTER_INIT ||
++		    opcode == IPA_CMD_IP_V6_ROUTING_INIT) {
++			flags = u32_encode_bits(offset,
++						IP_FLTRT_V2_FLAGS_V6_ADDR_FMASK);
++			flags |= u32_encode_bits(size,
++						 IP_FLTRT_V2_FLAGS_V6_SIZE_FMASK);
++		} else {
++			flags = u32_encode_bits(offset,
++						IP_FLTRT_V2_FLAGS_V4_ADDR_FMASK);
++			flags |= u32_encode_bits(size,
++						 IP_FLTRT_V2_FLAGS_V4_SIZE_FMASK);
++		}
++
++		cmd_payload = ipa_cmd_payload_alloc(ipa, &payload_addr);
++		payload_v2 = &cmd_payload->table_init_v2;
++		payload_v2->rules_addr = cpu_to_le32(addr);
++		payload_v2->flags = cpu_to_le32(flags);
++
++		gsi_trans_cmd_add(trans, payload_v2, sizeof(*payload_v2),
++				  payload_addr, opcode);
++
++		return;
++	}
+ 	val = u64_encode_bits(offset, IP_FLTRT_FLAGS_NHASH_ADDR_FMASK);
+ 	val |= u64_encode_bits(size, IP_FLTRT_FLAGS_NHASH_SIZE_FMASK);
+ 
+@@ -418,9 +478,23 @@ void ipa_cmd_hdr_init_local_add(struct gsi_trans *trans, u32 offset, u16 size,
+ 	cmd_payload = ipa_cmd_payload_alloc(ipa, &payload_addr);
+ 	payload = &cmd_payload->hdr_init_local;
+ 
+-	payload->hdr_table_addr = cpu_to_le64(addr);
+ 	flags = u32_encode_bits(size, HDR_INIT_LOCAL_FLAGS_TABLE_SIZE_FMASK);
+ 	flags |= u32_encode_bits(offset, HDR_INIT_LOCAL_FLAGS_HDR_ADDR_FMASK);
++
++	if (ipa->version < IPA_VERSION_3_0) {
++		struct ipa_cmd_hw_hdr_init_local_v2 *payload_v2;
++
++		payload_v2 = &cmd_payload->hdr_init_local_v2;
++		payload_v2->hdr_table_addr = cpu_to_le32(addr);
++		payload_v2->flags = cpu_to_le32(flags);
++
++		gsi_trans_cmd_add(trans, payload_v2, sizeof(*payload_v2),
++				  payload_addr, opcode);
++
++		return;
++	}
++
++	payload->hdr_table_addr = cpu_to_le64(addr);
+ 	payload->flags = cpu_to_le32(flags);
+ 
+ 	gsi_trans_cmd_add(trans, payload, sizeof(*payload), payload_addr,
+@@ -465,10 +539,16 @@ void ipa_cmd_register_write_add(struct gsi_trans *trans, u32 offset, u32 value,
+ 				REGISTER_WRITE_FLAGS_OFFSET_HIGH_FMASK);
+ 		options = 0;	/* reserved */
+ 
+-	} else {
++	} else if (ipa->version >= IPA_VERSION_3_0) {
+ 		flags = 0;	/* SKIP_CLEAR flag is always 0 */
+ 		options = u16_encode_bits(clear_option,
+ 					  REGISTER_WRITE_CLEAR_OPTIONS_FMASK);
++	} else {
++		/* IPA v2.x has no clear options; it always waits for a
++		 * full pipeline clear (SKIP_CLEAR 0)
++		 */
++		flags = 0;
++		options = 0;
+ 	}
+ 
+ 	cmd_payload = ipa_cmd_payload_alloc(ipa, &payload_addr);
+@@ -529,6 +609,22 @@ void ipa_cmd_dma_shared_mem_add(struct gsi_trans *trans, u32 offset, u16 size,
+ 	cmd_payload = ipa_cmd_payload_alloc(ipa, &payload_addr);
+ 	payload = &cmd_payload->dma_shared_mem;
+ 
++	if (ipa->version < IPA_VERSION_3_0) {
++		struct ipa_cmd_hw_dma_mem_mem_v2 *payload_v2;
++
++		payload_v2 = &cmd_payload->dma_shared_mem_v2;
++		payload_v2->size = cpu_to_le16(size);
++		payload_v2->system_addr = cpu_to_le32(addr);
++		payload_v2->local_addr = cpu_to_le16(offset);
++		flags = toward_ipa ? 0 : DMA_SHARED_MEM_FLAGS_DIRECTION_FMASK;
++		payload_v2->flags = cpu_to_le16(flags);
++
++		gsi_trans_cmd_add(trans, payload_v2, sizeof(*payload_v2),
++				  payload_addr, opcode);
++
++		return;
++	}
++
+ 	/* payload->clear_after_read was reserved prior to IPA v4.0.  It's
+ 	 * never needed for current code, so it's 0 regardless of version.
+ 	 */
+diff --git a/drivers/net/ipa/ipa_mem.c b/drivers/net/ipa/ipa_mem.c
+index 078d32a18..eaa3c658e 100644
+--- a/drivers/net/ipa/ipa_mem.c
++++ b/drivers/net/ipa/ipa_mem.c
+@@ -637,7 +637,11 @@ int ipa_mem_init(struct ipa *ipa, struct platform_device *pdev,
+ 	if (!ipa_table_mem_valid(ipa, true))
+ 		return -EINVAL;
+ 
+-	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(64));
++	/* IPA v2.x and its BAM handle only 32-bit addresses */
++	if (ipa->version < IPA_VERSION_3_0)
++		ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
++	else
++		ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(64));
+ 	if (ret) {
+ 		dev_err(dev, "error %d setting DMA mask\n", ret);
+ 		return ret;
+diff --git a/drivers/net/ipa/ipa_table.c b/drivers/net/ipa/ipa_table.c
+index 4e4a3f8aa..37019090b 100644
+--- a/drivers/net/ipa/ipa_table.c
++++ b/drivers/net/ipa/ipa_table.c
+@@ -118,9 +118,10 @@
+ 
+ /* Filter or route rules consist of a set of 32-bit values followed by a
+  * 32-bit all-zero rule list terminator.  The "zero rule" is simply an
+- * all-zero rule followed by the list terminator.
++ * all-zero rule followed by the list terminator.  It occupies one table
++ * entry: 64 bits, or 32 bits (just the terminator) before IPA v3.0, whose
++ * table entries hold 32-bit addresses.
+  */
+-#define IPA_ZERO_RULE_SIZE		(2 * sizeof(__le32))
+ 
+ /* Check things that can be validated at build time. */
+ static void ipa_table_validate_build(void)
+@@ -133,12 +134,23 @@ static void ipa_table_validate_build(void)
+ 	 * initialize tables.
+ 	 */
+ 	BUILD_BUG_ON(sizeof(dma_addr_t) > sizeof(__le64));
++}
+ 
+-	/* A "zero rule" is used to represent no filtering or no routing.
+-	 * It is a 64-bit block of zeroed memory.  Code in ipa_table_init()
+-	 * assumes that it can be written using a pointer to __le64.
+-	 */
+-	BUILD_BUG_ON(IPA_ZERO_RULE_SIZE != sizeof(__le64));
++u32 ipa_table_entry_size(struct ipa *ipa)
++{
++	return ipa->version < IPA_VERSION_3_0 ? sizeof(__le32)
++					      : sizeof(__le64);
++}
++
++/* Write one table entry; return the address of the next */
++static void *ipa_table_entry_write(struct ipa *ipa, void *virt, u64 value)
++{
++	if (ipa_table_entry_size(ipa) == sizeof(__le32))
++		*(__le32 *)virt = cpu_to_le32((u32)value);
++	else
++		*(__le64 *)virt = cpu_to_le64(value);
++
++	return virt + ipa_table_entry_size(ipa);
+ }
+ 
+ static const struct ipa_mem *
+@@ -161,7 +173,9 @@ ipa_table_mem(struct ipa *ipa, bool filter, bool hashed, bool ipv6)
+ /* Return true if hashed tables are supported */
+ bool ipa_table_hash_support(struct ipa *ipa)
+ {
+-	return ipa->version != IPA_VERSION_4_2;
++	/* Hashed tables first appeared in IPA v3.0 */
++	return ipa->version >= IPA_VERSION_3_0 &&
++	       ipa->version != IPA_VERSION_4_2;
+ }
+ 
+ bool ipa_filtered_valid(struct ipa *ipa, u64 filtered)
+@@ -199,7 +213,7 @@ static dma_addr_t ipa_table_addr(struct ipa *ipa, bool filter_mask, u16 count)
+ 	/* Skip over the zero rule and possibly the filter mask */
+ 	skip = filter_mask ? 1 : 2;
+ 
+-	return ipa->table_addr + skip * sizeof(*ipa->table_virt);
++	return ipa->table_addr + skip * ipa_table_entry_size(ipa);
+ }
+ 
+ static void ipa_table_reset_add(struct gsi_trans *trans, bool filter,
+@@ -219,8 +233,8 @@ static void ipa_table_reset_add(struct gsi_trans *trans, bool filter,
+ 	if (filter)
+ 		first++;	/* skip over bitmap */
+ 
+-	offset = mem->offset + first * sizeof(__le64);
+-	size = count * sizeof(__le64);
++	offset = mem->offset + first * ipa_table_entry_size(ipa);
++	size = count * ipa_table_entry_size(ipa);
+ 	addr = ipa_table_addr(ipa, false, count);
+ 
+ 	ipa_cmd_dma_shared_mem_add(trans, offset, size, addr, true);
+@@ -422,11 +436,12 @@ static void ipa_table_init_add(struct gsi_trans *trans, bool filter, bool ipv6)
+ 		/* The size of a route table region determines the number
+ 		 * of entries it has.
+ 		 */
+-		count = mem->size / sizeof(__le64);
+-		hash_count = hash_mem ? hash_mem->size / sizeof(__le64) : 0;
++		count = mem->size / ipa_table_entry_size(ipa);
++		hash_count = hash_mem ? hash_mem->size /
++					ipa_table_entry_size(ipa) : 0;
+ 	}
+-	size = count * sizeof(__le64);
+-	hash_size = hash_count * sizeof(__le64);
++	size = count * ipa_table_entry_size(ipa);
++	hash_size = hash_count * ipa_table_entry_size(ipa);
+ 
+ 	addr = ipa_table_addr(ipa, filter, count);
+ 	hash_addr = ipa_table_addr(ipa, filter, hash_count);
+@@ -627,7 +642,7 @@ bool ipa_table_mem_valid(struct ipa *ipa, bool filter)
+ 		return false;
+ 
+ 	/* Compute and record the number of entries for each table type */
+-	count = mem_ipv4->size / sizeof(__le64);
++	count = mem_ipv4->size / ipa_table_entry_size(ipa);
+ 	if (count < 2)
+ 		return false;
+ 	if (filter)
+@@ -716,9 +731,8 @@ int ipa_table_init(struct ipa *ipa)
+ {
+ 	struct device *dev = ipa->dev;
+ 	dma_addr_t addr;
+-	__le64 le_addr;
+-	__le64 *virt;
+ 	size_t size;
++	void *virt;
+ 	u32 count;
+ 
+ 	ipa_table_validate_build();
+@@ -731,7 +745,7 @@ int ipa_table_init(struct ipa *ipa)
+ 	 * by dma_alloc_coherent() is guaranteed to be a power-of-2 number
+ 	 * of pages, which satisfies the rule alignment requirement.
+ 	 */
+-	size = IPA_ZERO_RULE_SIZE + (1 + count) * sizeof(__le64);
++	size = (2 + count) * ipa_table_entry_size(ipa);
+ 	virt = dma_alloc_coherent(dev, size, &addr, GFP_KERNEL);
+ 	if (!virt)
+ 		return -ENOMEM;
+@@ -740,7 +754,7 @@ int ipa_table_init(struct ipa *ipa)
+ 	ipa->table_addr = addr;
+ 
+ 	/* First slot is the zero rule */
+-	*virt++ = 0;
++	virt = ipa_table_entry_write(ipa, virt, 0);
+ 
+ 	/* Next is the filter table bitmap.  The "soft" bitmap value might
+ 	 * need to be converted to the hardware representation by shifting
+@@ -749,25 +763,24 @@ int ipa_table_init(struct ipa *ipa)
+ 	 * that option, so there's no shifting required.
+ 	 */
+ 	if (ipa->version < IPA_VERSION_5_0)
+-		*virt++ = cpu_to_le64(ipa->filtered << 1);
++		virt = ipa_table_entry_write(ipa, virt, ipa->filtered << 1);
+ 	else
+-		*virt++ = cpu_to_le64(ipa->filtered);
++		virt = ipa_table_entry_write(ipa, virt, ipa->filtered);
+ 
+ 	/* All the rest contain the DMA address of the zero rule */
+-	le_addr = cpu_to_le64(addr);
+ 	while (count--)
+-		*virt++ = le_addr;
++		virt = ipa_table_entry_write(ipa, virt, addr);
+ 
+ 	return 0;
+ }
+ 
+ void ipa_table_exit(struct ipa *ipa)
+ {
+-	u32 count = max_t(u32, 1 + ipa->filter_count, ipa->route_count);
++	u32 count = max_t(u32, ipa->filter_count, ipa->route_count);
+ 	struct device *dev = ipa->dev;
+ 	size_t size;
+ 
+-	size = IPA_ZERO_RULE_SIZE + (1 + count) * sizeof(__le64);
++	size = (2 + count) * ipa_table_entry_size(ipa);
+ 
+ 	dma_free_coherent(dev, size, ipa->table_virt, ipa->table_addr);
+ 	ipa->table_addr = 0;
+diff --git a/drivers/net/ipa/ipa_table.h b/drivers/net/ipa/ipa_table.h
+index 16d4d15df..e1d2bb12d 100644
+--- a/drivers/net/ipa/ipa_table.h
++++ b/drivers/net/ipa/ipa_table.h
+@@ -25,6 +25,14 @@ bool ipa_filtered_valid(struct ipa *ipa, u64 filtered);
+  */
+ bool ipa_table_hash_support(struct ipa *ipa);
+ 
++/**
++ * ipa_table_entry_size() - Size of a filter or route table entry
++ * @ipa:	IPA pointer
++ *
++ * Return:	Entry (rule address) size in bytes: 32 bits before IPA v3.0
++ */
++u32 ipa_table_entry_size(struct ipa *ipa);
++
+ /**
+  * ipa_table_reset() - Reset filter and route tables entries to "none"
+  * @ipa:	IPA pointer

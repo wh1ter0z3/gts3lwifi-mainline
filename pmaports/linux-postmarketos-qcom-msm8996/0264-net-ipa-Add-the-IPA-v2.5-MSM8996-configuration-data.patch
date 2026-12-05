@@ -1,0 +1,431 @@
+From 531085e51f311fa4d9c6315fe1d10ff8123a98e5 Mon Sep 17 00:00:00 2001
+From: psigod <psigod@example.com>
+Date: Tue, 10 Nov 2026 00:10:53 +0530
+Subject: [PATCH] net: ipa: Add the IPA v2.5 (MSM8996) configuration data
+
+Endpoints, memory map, BCR value and clock rate from the downstream
+ipa_v2 driver (ep_mapping[IPA_2_0], IPA_MEM_v2_5_RAM_*, IPA_BCR_REG_VAL,
+IPA_V2_0_CLK_RATE_NOMINAL).  The AP pipes are BAM DMA channels named
+"cmd", "lan-rx", "wan-tx" and "wan-rx".
+
+IPA v2.x also needs:
+- a soft reset and COMP_CFG enable before anything else is configured
+  (downstream ipa_init_hw())
+- no SMP2P: its modem has no IPA clock query or setup-ready signalling;
+  use qcom,gsi-loader = "skip" so setup follows probe
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/net/ipa/Makefile             |   2 +-
+ drivers/net/ipa/data/ipa_data-v2.5.c | 285 +++++++++++++++++++++++++++
+ drivers/net/ipa/ipa_data.h           |   1 +
+ drivers/net/ipa/ipa_main.c           |  21 ++
+ drivers/net/ipa/ipa_smp2p.c          |  11 +-
+ 5 files changed, 317 insertions(+), 3 deletions(-)
+ create mode 100644 drivers/net/ipa/data/ipa_data-v2.5.c
+
+diff --git a/drivers/net/ipa/Makefile b/drivers/net/ipa/Makefile
+index 1dd50f0cc..f911c2bd2 100644
+--- a/drivers/net/ipa/Makefile
++++ b/drivers/net/ipa/Makefile
+@@ -7,7 +7,7 @@ IPA_REG_VERSIONS	:=	2.5 3.1 3.5.1 4.2 4.5 4.7 4.9 4.11 5.0 5.5
+ # Some IPA versions can reuse another set of GSI register definitions.
+ GSI_REG_VERSIONS	:=	3.1 3.5.1 4.0 4.5 4.9 4.11 5.0
+ 
+-IPA_DATA_VERSIONS	:=	3.1 3.5.1 4.2 4.5 4.7 4.9 4.11 5.0 5.2 5.5
++IPA_DATA_VERSIONS	:=	2.5 3.1 3.5.1 4.2 4.5 4.7 4.9 4.11 5.0 5.2 5.5
+ 
+ obj-$(CONFIG_QCOM_IPA)	+=	ipa.o
+ 
+diff --git a/drivers/net/ipa/data/ipa_data-v2.5.c b/drivers/net/ipa/data/ipa_data-v2.5.c
+new file mode 100644
+index 000000000..ef90da1c5
+--- /dev/null
++++ b/drivers/net/ipa/data/ipa_data-v2.5.c
+@@ -0,0 +1,285 @@
++// SPDX-License-Identifier: GPL-2.0
++
++/* Copyright (c) 2012-2018, The Linux Foundation. All rights reserved.
++ * Copyright (C) 2019-2024 Linaro Ltd.
++ */
++
++#include <linux/array_size.h>
++#include <linux/log2.h>
++
++#include "../ipa_data.h"
++#include "../ipa_endpoint.h"
++#include "../ipa_mem.h"
++#include "../ipa_version.h"
++
++/* Endpoints for an SoC having IPA v2.5 (MSM8996).  The pipe numbers are
++ * the downstream driver's (ep_mapping[IPA_2_0]): APPS_CMD_PROD 3,
++ * APPS_LAN_CONS 2, APPS_LAN_WAN_PROD 4, APPS_WAN_CONS 5, Q6_LAN_PROD 6,
++ * Q6_CMD_PROD 7, Q6_LAN_CONS 8, Q6_WAN_CONS 9.  An endpoint's BAM pipe
++ * has the same number; AP pipes are named in the "dma-names" property.
++ * There are no resource groups or sequencer types before IPA v3.0.
++ */
++static const struct ipa_gsi_endpoint_data ipa_gsi_endpoint_data[] = {
++	[IPA_ENDPOINT_AP_COMMAND_TX] = {
++		.ee_id		= GSI_EE_AP,
++		.channel_id	= 3,
++		.endpoint_id	= 3,
++		.channel_name	= "cmd",
++		.toward_ipa	= true,
++		.channel = {
++			.tre_count	= 256,
++			.event_count	= 256,
++			.tlv_count	= 20,
++		},
++		.endpoint = {
++			.config = {
++				.dma_mode	= true,
++				.dma_endpoint	= IPA_ENDPOINT_AP_LAN_RX,
++			},
++		},
++	},
++	[IPA_ENDPOINT_AP_LAN_RX] = {
++		.ee_id		= GSI_EE_AP,
++		.channel_id	= 2,
++		.endpoint_id	= 2,
++		.channel_name	= "lan-rx",
++		.toward_ipa	= false,
++		.channel = {
++			.tre_count	= 256,
++			.event_count	= 256,
++			.tlv_count	= 8,
++		},
++		.endpoint = {
++			.config = {
++				.aggregation	= true,
++				.status_enable	= true,
++				.rx = {
++					.buffer_size	= 8192,
++					.pad_align	= ilog2(sizeof(u32)),
++					.aggr_time_limit = 1000,
++				},
++			},
++		},
++	},
++	[IPA_ENDPOINT_AP_MODEM_TX] = {
++		.ee_id		= GSI_EE_AP,
++		.channel_id	= 4,
++		.endpoint_id	= 4,
++		.channel_name	= "wan-tx",
++		.toward_ipa	= true,
++		.channel = {
++			.tre_count	= 512,
++			.event_count	= 512,
++			.tlv_count	= 16,
++		},
++		.endpoint = {
++			.filter_support	= true,
++			.config = {
++				.qmap		= true,
++				.status_enable	= true,
++				.tx = {
++					.status_endpoint =
++						IPA_ENDPOINT_MODEM_AP_RX,
++				},
++			},
++		},
++	},
++	[IPA_ENDPOINT_AP_MODEM_RX] = {
++		.ee_id		= GSI_EE_AP,
++		.channel_id	= 5,
++		.endpoint_id	= 5,
++		.channel_name	= "wan-rx",
++		.toward_ipa	= false,
++		.channel = {
++			.tre_count	= 256,
++			.event_count	= 256,
++			.tlv_count	= 8,
++		},
++		.endpoint = {
++			.config = {
++				.qmap		= true,
++				.aggregation	= true,
++				.rx = {
++					.buffer_size	= 8192,
++					.aggr_time_limit = 1000,
++				},
++			},
++		},
++	},
++	[IPA_ENDPOINT_MODEM_LAN_TX] = {
++		.ee_id		= GSI_EE_MODEM,
++		.channel_id	= 6,
++		.endpoint_id	= 6,
++		.toward_ipa	= true,
++		.endpoint = {
++			.filter_support	= true,
++		},
++	},
++	[IPA_ENDPOINT_MODEM_COMMAND_TX] = {
++		.ee_id		= GSI_EE_MODEM,
++		.channel_id	= 7,
++		.endpoint_id	= 7,
++		.toward_ipa	= true,
++	},
++	[IPA_ENDPOINT_MODEM_LAN_RX] = {
++		.ee_id		= GSI_EE_MODEM,
++		.channel_id	= 8,
++		.endpoint_id	= 8,
++		.toward_ipa	= false,
++	},
++	[IPA_ENDPOINT_MODEM_AP_RX] = {
++		.ee_id		= GSI_EE_MODEM,
++		.channel_id	= 9,
++		.endpoint_id	= 9,
++		.toward_ipa	= false,
++	},
++};
++
++/* No resource groups before IPA v3.0 (see ipa_resource_config()) */
++static const struct ipa_resource_data ipa_resource_data = {
++	.rsrc_group_src_count	= 0,
++	.rsrc_group_dst_count	= 0,
++};
++
++/* IPA-resident memory region data for an SoC having IPA v2.5, from the
++ * downstream IPA_MEM_v2_5_RAM_* layout (4-byte canaries).  There are no
++ * hashed tables, so those regions are empty.
++ */
++static const struct ipa_mem ipa_mem_local_data[] = {
++	{
++		.id		= IPA_MEM_UC_SHARED,
++		.offset		= 0x0000,
++		.size		= 0x0080,
++		.canary_count	= 0,
++	},
++	{
++		.id		= IPA_MEM_UC_INFO,
++		.offset		= 0x0080,
++		.size		= 0x0200,
++		.canary_count	= 0,
++	},
++	{
++		.id		= IPA_MEM_V4_FILTER_HASHED,
++		.offset		= 0x0288,
++		.size		= 0,
++		.canary_count	= 0,
++	},
++	{
++		.id		= IPA_MEM_V4_FILTER,
++		.offset		= 0x0288,
++		.size		= 0x0058,
++		.canary_count	= 2,
++	},
++	{
++		.id		= IPA_MEM_V6_FILTER_HASHED,
++		.offset		= 0x02e8,
++		.size		= 0,
++		.canary_count	= 0,
++	},
++	{
++		.id		= IPA_MEM_V6_FILTER,
++		.offset		= 0x02e8,
++		.size		= 0x0058,
++		.canary_count	= 2,
++	},
++	{
++		.id		= IPA_MEM_V4_ROUTE_HASHED,
++		.offset		= 0x0348,
++		.size		= 0,
++		.canary_count	= 0,
++	},
++	{
++		.id		= IPA_MEM_V4_ROUTE,
++		.offset		= 0x0348,
++		.size		= 0x003c,
++		.canary_count	= 2,
++	},
++	{
++		.id		= IPA_MEM_V6_ROUTE_HASHED,
++		.offset		= 0x0388,
++		.size		= 0,
++		.canary_count	= 0,
++	},
++	{
++		.id		= IPA_MEM_V6_ROUTE,
++		.offset		= 0x0388,
++		.size		= 0x003c,
++		.canary_count	= 1,
++	},
++	{
++		.id		= IPA_MEM_MODEM_HEADER,
++		.offset		= 0x03c8,
++		.size		= 0x0140,
++		.canary_count	= 1,
++	},
++	{
++		.id		= IPA_MEM_AP_HEADER,
++		.offset		= 0x0508,
++		.size		= 0,
++		.canary_count	= 0,
++	},
++	{
++		.id		= IPA_MEM_MODEM_PROC_CTX,
++		.offset		= 0x0510,
++		.size		= 0x0200,
++		.canary_count	= 2,
++	},
++	{
++		.id		= IPA_MEM_AP_PROC_CTX,
++		.offset		= 0x0710,
++		.size		= 0x0200,
++		.canary_count	= 0,
++	},
++	{
++		.id		= IPA_MEM_MODEM,
++		.offset		= 0x0914,
++		.size		= 0x16a8,
++		.canary_count	= 1,
++	},
++	{
++		.id		= IPA_MEM_END_MARKER,
++		.offset		= 0x1fc0,
++		.size		= 0,
++		.canary_count	= 1,
++	},
++};
++
++/* Memory configuration data for an SoC having IPA v2.5 (no IOMMU, so no
++ * IMEM or SMEM mappings)
++ */
++static const struct ipa_mem_data ipa_mem_data = {
++	.local_count	= ARRAY_SIZE(ipa_mem_local_data),
++	.local		= ipa_mem_local_data,
++};
++
++/* Interconnect bandwidths are in 1000 byte/second units; the stock
++ * "PERF" vote is 960000 KBps peak and 206000 KBps average
++ */
++static const struct ipa_interconnect_data ipa_interconnect_data[] = {
++	{
++		.name			= "memory",
++		.peak_bandwidth		= 960000,	/* 960 MBps */
++		.average_bandwidth	= 206000,	/* 206 MBps */
++	},
++};
++
++/* Clock and interconnect configuration data for an SoC having IPA v2.5;
++ * downstream runs the IPA at 75/150/200 MHz (SVS/nominal/turbo)
++ */
++static const struct ipa_power_data ipa_power_data = {
++	.core_clock_rate	= 150 * 1000 * 1000,	/* Hz */
++	.interconnect_count	= ARRAY_SIZE(ipa_interconnect_data),
++	.interconnect_data	= ipa_interconnect_data,
++};
++
++/* Configuration data for an SoC having IPA v2.5 */
++const struct ipa_data ipa_data_v2_5 = {
++	.version		= IPA_VERSION_2_5,
++	.backward_compat	= 0x001fff7f,	/* downstream IPA_BCR_REG_VAL */
++	.modem_route_count	= 7,		/* modem route indexes 0-6 */
++	.endpoint_count		= ARRAY_SIZE(ipa_gsi_endpoint_data),
++	.endpoint_data		= ipa_gsi_endpoint_data,
++	.resource_data		= &ipa_resource_data,
++	.mem_data		= &ipa_mem_data,
++	.power_data		= &ipa_power_data,
++};
+diff --git a/drivers/net/ipa/ipa_data.h b/drivers/net/ipa/ipa_data.h
+index e7e76cceb..e50153326 100644
+--- a/drivers/net/ipa/ipa_data.h
++++ b/drivers/net/ipa/ipa_data.h
+@@ -246,6 +246,7 @@ struct ipa_data {
+ 	const struct ipa_power_data *power_data;
+ };
+ 
++extern const struct ipa_data ipa_data_v2_5;
+ extern const struct ipa_data ipa_data_v3_1;
+ extern const struct ipa_data ipa_data_v3_5_1;
+ extern const struct ipa_data ipa_data_v4_2;
+diff --git a/drivers/net/ipa/ipa_main.c b/drivers/net/ipa/ipa_main.c
+index 50c1778c7..5bb8b11bc 100644
+--- a/drivers/net/ipa/ipa_main.c
++++ b/drivers/net/ipa/ipa_main.c
+@@ -254,6 +254,22 @@ static void ipa_hardware_config_clkon(struct ipa *ipa)
+ 	iowrite32(val, ipa->reg_virt + reg_offset(reg));
+ }
+ 
++/* IPA v2.x must be reset and enabled first (downstream ipa_init_hw()) */
++static void ipa_hardware_config_reset(struct ipa *ipa)
++{
++	const struct reg *reg;
++
++	if (ipa->version >= IPA_VERSION_3_0)
++		return;
++
++	reg = ipa_reg(ipa, COMP_SW_RESET);
++	iowrite32(1, ipa->reg_virt + reg_offset(reg));
++	iowrite32(0, ipa->reg_virt + reg_offset(reg));
++
++	reg = ipa_reg(ipa, COMP_CFG);
++	iowrite32(reg_bit(reg, COMP_CFG_ENABLE), ipa->reg_virt + reg_offset(reg));
++}
++
+ /* Configure bus access behavior for IPA components */
+ static void ipa_hardware_config_comp(struct ipa *ipa)
+ {
+@@ -498,6 +514,7 @@ static void ipa_hardware_dcd_deconfig(struct ipa *ipa)
+  */
+ static void ipa_hardware_config(struct ipa *ipa, const struct ipa_data *data)
+ {
++	ipa_hardware_config_reset(ipa);
+ 	ipa_hardware_config_bcr(ipa, data);
+ 	ipa_hardware_config_tx(ipa);
+ 	ipa_hardware_config_clkon(ipa);
+@@ -644,6 +661,10 @@ static int ipa_firmware_load(struct device *dev)
+ }
+ 
+ static const struct of_device_id ipa_match[] = {
++	{
++		.compatible	= "qcom,msm8996-ipa",
++		.data		= &ipa_data_v2_5,
++	},
+ 	{
+ 		.compatible	= "qcom,msm8998-ipa",
+ 		.data		= &ipa_data_v3_1,
+diff --git a/drivers/net/ipa/ipa_smp2p.c b/drivers/net/ipa/ipa_smp2p.c
+index 331c00ad0..fb975d99f 100644
+--- a/drivers/net/ipa/ipa_smp2p.c
++++ b/drivers/net/ipa/ipa_smp2p.c
+@@ -228,6 +228,10 @@ ipa_smp2p_init(struct ipa *ipa, struct platform_device *pdev, bool modem_init)
+ 	u32 valid_bit;
+ 	int ret;
+ 
++	/* IPA v2.x modems have no SMP2P clock query or setup signalling */
++	if (ipa->version < IPA_VERSION_3_0)
++		return 0;
++
+ 	valid_state = qcom_smem_state_get(dev, "ipa-clock-enabled-valid",
+ 					  &valid_bit);
+ 	if (IS_ERR(valid_state))
+@@ -309,6 +313,9 @@ void ipa_smp2p_exit(struct ipa *ipa)
+ {
+ 	struct ipa_smp2p *smp2p = ipa->smp2p;
+ 
++	if (!smp2p)
++		return;
++
+ 	if (smp2p->setup_ready_irq)
+ 		ipa_smp2p_irq_exit(smp2p, smp2p->setup_ready_irq);
+ 	ipa_smp2p_panic_notifier_unregister(smp2p);
+@@ -326,7 +333,7 @@ void ipa_smp2p_irq_disable_setup(struct ipa *ipa)
+ {
+ 	struct ipa_smp2p *smp2p = ipa->smp2p;
+ 
+-	if (!smp2p->setup_ready_irq)
++	if (!smp2p || !smp2p->setup_ready_irq)
+ 		return;
+ 
+ 	mutex_lock(&smp2p->mutex);
+@@ -345,7 +352,7 @@ void ipa_smp2p_notify_reset(struct ipa *ipa)
+ 	struct ipa_smp2p *smp2p = ipa->smp2p;
+ 	u32 mask;
+ 
+-	if (!smp2p->notified)
++	if (!smp2p || !smp2p->notified)
+ 		return;
+ 
+ 	ipa_smp2p_power_release(ipa);

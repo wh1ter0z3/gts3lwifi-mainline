@@ -1,0 +1,708 @@
+From 9e7e3fe751a5e8e3930e006ec8a578ef951c5406 Mon Sep 17 00:00:00 2001
+From: psigod <psigod@example.com>
+Date: Mon, 9 Nov 2026 23:57:07 +0530
+Subject: [PATCH] net: ipa: Add the BAM transport for IPA v2.x
+
+IPA v2.x has no GSI.  Its AP endpoints move data through BAM pipes in
+system mode, which are channels of the bam_dma dmaengine driver.
+
+Keep the gsi_* interface and transaction model and select a BAM backend
+for versions below 3.0 (gsi_bam()):
+- init/exit: request each AP channel's pipe by its endpoint's new
+  channel_name ("dma-names"); no GSI registers, interrupt, rings or
+  event rings; modem pipes are left to the modem
+- commit: one descriptor per scatterlist entry; immediate commands carry
+  the opcode as length (DMA_PREP_IMM_CMD); the last TX descriptor ends
+  the transfer (EOT); RX buffers carry no flags and get their received
+  length through descriptor metadata, attached before submission;
+  dma_async_issue_pending() replaces the doorbell
+- completion: the last descriptor's callback schedules NAPI; polling
+  moves every pending transaction whose cookie is complete to completed
+  state (pipes finish in order) and reports TX completions
+- stop: quiesce and disable NAPI (a pipe can't be stopped, only reset);
+  reset: terminate the pipe and cancel pending transactions; suspend and
+  resume need nothing, as for GSI before IPA v4.0
+
+Based on Sireesh Kodali's RFC "net: ipa: Add support for using BAM as a
+DMA transport" (2021), rewritten for this driver: the RFC's
+bam_channel_update() used the list head as a transaction when nothing
+had completed, completed transactions twice (callback and NAPI) and
+attached the RX metadata after submission.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/net/ipa/Makefile      |   2 +-
+ drivers/net/ipa/bam.c         | 307 ++++++++++++++++++++++++++++++++++
+ drivers/net/ipa/gsi.c         |  67 +++++++-
+ drivers/net/ipa/gsi.h         |  15 ++
+ drivers/net/ipa/gsi_private.h |  43 +++++
+ drivers/net/ipa/gsi_trans.c   |  15 +-
+ drivers/net/ipa/gsi_trans.h   |   2 +
+ drivers/net/ipa/ipa_data.h    |   1 +
+ 8 files changed, 445 insertions(+), 7 deletions(-)
+ create mode 100644 drivers/net/ipa/bam.c
+
+diff --git a/drivers/net/ipa/Makefile b/drivers/net/ipa/Makefile
+index 8e55f3d12..1dd50f0cc 100644
+--- a/drivers/net/ipa/Makefile
++++ b/drivers/net/ipa/Makefile
+@@ -13,7 +13,7 @@ obj-$(CONFIG_QCOM_IPA)	+=	ipa.o
+ 
+ ipa-y			:=	ipa_main.o ipa_power.o ipa_reg.o ipa_mem.o \
+ 				ipa_table.o ipa_interrupt.o gsi.o gsi_reg.o \
+-				gsi_trans.o ipa_gsi.o ipa_smp2p.o ipa_uc.o \
++				gsi_trans.o bam.o ipa_gsi.o ipa_smp2p.o ipa_uc.o \
+ 				ipa_endpoint.o ipa_cmd.o ipa_modem.o \
+ 				ipa_resource.o ipa_qmi.o ipa_qmi_msg.o \
+ 				ipa_sysfs.o
+diff --git a/drivers/net/ipa/bam.c b/drivers/net/ipa/bam.c
+new file mode 100644
+index 000000000..2dd85b2b0
+--- /dev/null
++++ b/drivers/net/ipa/bam.c
+@@ -0,0 +1,307 @@
++// SPDX-License-Identifier: GPL-2.0
++
++/* BAM transport for IPA v2.x
++ *
++ * Before GSI, the IPA moved data through BAM (Bus Access Manager) pipes.
++ * Each AP endpoint has one BAM pipe in system mode: the AP queues buffer
++ * descriptors, the BAM moves the data between them and the IPA.  The pipes
++ * are channels of the bam_dma dmaengine driver, named in the IPA's "dmas"
++ * and "dma-names" properties.  The modem drives its own pipes.
++ *
++ * This stands in for the GSI channel and event ring handling, under the
++ * same transaction model (see "gsi_trans.c"):
++ *  - committing a transaction submits one descriptor per scatterlist
++ *    entry; dma_async_issue_pending() takes the place of the doorbell
++ *  - an immediate command descriptor carries its opcode in place of the
++ *    length (DMA_PREP_IMM_CMD)
++ *  - the last TX descriptor ends the transfer (EOT); RX buffers carry no
++ *    flags, the IPA ends them, and the BAM writes back the received length,
++ *    which bam_dma copies into the transaction through descriptor metadata
++ *  - a pipe finishes its descriptors in order; the completion callback of
++ *    a transaction's last descriptor schedules NAPI, and NAPI polling moves
++ *    every transaction whose last cookie is complete to completed state
++ *
++ * Derived from Sireesh Kodali's RFC "net: ipa: Add support for using BAM
++ * as a DMA transport" (2021).
++ */
++
++#include <linux/dmaengine.h>
++#include <linux/netdevice.h>
++#include <linux/scatterlist.h>
++
++#include "gsi.h"
++#include "gsi_private.h"
++#include "gsi_trans.h"
++#include "ipa_cmd.h"
++#include "ipa_data.h"
++#include "ipa_endpoint.h"
++#include "ipa_gsi.h"
++#include "ipa_version.h"
++
++/* Initialize one AP channel and get its BAM pipe */
++static int bam_channel_init_one(struct gsi *gsi,
++				const struct ipa_gsi_endpoint_data *data,
++				bool command)
++{
++	u32 tlv_count = data->channel.tlv_count;
++	u32 tre_count = data->channel.tre_count;
++	u32 channel_id = data->channel_id;
++	struct device *dev = gsi->dev;
++	struct gsi_channel *channel;
++	int ret;
++
++	if (channel_id >= GSI_CHANNEL_COUNT_MAX || !data->channel_name) {
++		dev_err(dev, "bad BAM channel %u\n", channel_id);
++		return -EINVAL;
++	}
++
++	/* Same limits as for GSI (see gsi_channel_data_valid()) */
++	if (!tlv_count || tlv_count > GSI_TLV_MAX ||
++	    !is_power_of_2(tre_count) || tre_count < 2 * tlv_count - 1 ||
++	    (command && tlv_count < IPA_COMMAND_TRANS_TRE_MAX)) {
++		dev_err(dev, "channel %u bad TLV count %u or TRE count %u\n",
++			channel_id, tlv_count, tre_count);
++		return -EINVAL;
++	}
++
++	channel = &gsi->channel[channel_id];
++	memset(channel, 0, sizeof(*channel));
++
++	channel->dma_chan = dma_request_chan(dev, data->channel_name);
++	if (IS_ERR(channel->dma_chan)) {
++		ret = PTR_ERR(channel->dma_chan);
++		channel->dma_chan = NULL;
++
++		return dev_err_probe(dev, ret, "error getting BAM pipe \"%s\"\n",
++				     data->channel_name);
++	}
++
++	channel->gsi = gsi;
++	channel->toward_ipa = data->toward_ipa;
++	channel->command = command;
++	channel->trans_tre_max = tlv_count;
++	channel->tre_count = tre_count;
++
++	ret = gsi_channel_trans_init(gsi, channel_id);
++	if (ret)
++		goto err_release_channel;
++
++	if (command) {
++		ret = ipa_cmd_pool_init(channel,
++					gsi_channel_tre_max(gsi, channel_id));
++		if (ret)
++			goto err_trans_exit;
++	}
++
++	return 0;
++
++err_trans_exit:
++	gsi_channel_trans_exit(channel);
++err_release_channel:
++	dma_release_channel(channel->dma_chan);
++	channel->dma_chan = NULL;
++	channel->gsi = NULL;	/* Mark it not initialized */
++
++	return ret;
++}
++
++/* Inverse of bam_channel_init_one() */
++static void bam_channel_exit_one(struct gsi_channel *channel)
++{
++	if (!channel->gsi)
++		return;
++
++	dmaengine_terminate_sync(channel->dma_chan);
++	if (channel->command)
++		ipa_cmd_pool_exit(channel);
++	gsi_channel_trans_exit(channel);
++	dma_release_channel(channel->dma_chan);
++	channel->dma_chan = NULL;
++	channel->gsi = NULL;
++}
++
++int bam_init(struct gsi *gsi, u32 count,
++	     const struct ipa_gsi_endpoint_data *data)
++{
++	int ret;
++	u32 i;
++
++	/* The endpoint data array is indexed by endpoint name */
++	for (i = 0; i < count; i++) {
++		bool command = i == IPA_ENDPOINT_AP_COMMAND_TX;
++
++		if (ipa_gsi_endpoint_data_empty(&data[i]))
++			continue;
++		if (data[i].ee_id == GSI_EE_MODEM)
++			continue;	/* The modem sets up its own pipes */
++
++		ret = bam_channel_init_one(gsi, &data[i], command);
++		if (ret)
++			goto err_unwind;
++	}
++
++	return 0;
++
++err_unwind:
++	while (i--) {
++		if (ipa_gsi_endpoint_data_empty(&data[i]))
++			continue;
++		if (data[i].ee_id == GSI_EE_MODEM)
++			continue;
++		bam_channel_exit_one(&gsi->channel[data[i].channel_id]);
++	}
++
++	return ret;
++}
++
++void bam_exit(struct gsi *gsi)
++{
++	u32 channel_id;
++
++	for (channel_id = 0; channel_id < GSI_CHANNEL_COUNT_MAX; channel_id++)
++		bam_channel_exit_one(&gsi->channel[channel_id]);
++}
++
++int bam_setup(struct gsi *gsi)
++{
++	u32 channel_id;
++
++	for (channel_id = 0; channel_id < GSI_CHANNEL_COUNT_MAX; channel_id++) {
++		struct gsi_channel *channel = &gsi->channel[channel_id];
++
++		if (!channel->gsi)
++			continue;
++
++		if (channel->toward_ipa)
++			netif_napi_add_tx(gsi->dummy_dev, &channel->napi,
++					  gsi_channel_poll);
++		else
++			netif_napi_add(gsi->dummy_dev, &channel->napi,
++				       gsi_channel_poll);
++	}
++
++	return 0;
++}
++
++void bam_teardown(struct gsi *gsi)
++{
++	u32 channel_id;
++
++	for (channel_id = 0; channel_id < GSI_CHANNEL_COUNT_MAX; channel_id++) {
++		struct gsi_channel *channel = &gsi->channel[channel_id];
++
++		if (channel->gsi)
++			netif_napi_del(&channel->napi);
++	}
++}
++
++/* Drop everything queued on a pipe; pending transactions get cancelled */
++void bam_channel_reset(struct gsi *gsi, u32 channel_id)
++{
++	struct gsi_channel *channel = &gsi->channel[channel_id];
++
++	mutex_lock(&gsi->mutex);
++
++	/* This also waits for any completion callback that is running */
++	dmaengine_terminate_sync(channel->dma_chan);
++	gsi_channel_trans_cancel_pending(channel);
++
++	mutex_unlock(&gsi->mutex);
++}
++
++/* Completion callback of a transaction's last descriptor */
++static void bam_trans_callback(void *arg)
++{
++	struct gsi_channel *channel = arg;
++
++	napi_schedule(&channel->napi);
++}
++
++u32 bam_trans_prep(struct gsi_trans *trans)
++{
++	struct gsi_channel *channel = &trans->gsi->channel[trans->channel_id];
++	u8 *cmd_opcode = channel->command ? &trans->cmd_opcode[0] : NULL;
++	enum dma_transfer_direction direction;
++	dma_cookie_t cookie = -EINVAL;
++	struct scatterlist *sg;
++	u32 byte_count = 0;
++	u32 i;
++
++	direction = channel->toward_ipa ? DMA_MEM_TO_DEV : DMA_DEV_TO_MEM;
++
++	for_each_sg(trans->sgl, sg, trans->used_count, i) {
++		enum ipa_cmd_opcode opcode = IPA_CMD_NONE;
++		bool last = i == trans->used_count - 1;
++		struct dma_async_tx_descriptor *desc;
++		u32 len = sg_dma_len(sg);
++		unsigned long flags = 0;
++
++		byte_count += len;
++		if (cmd_opcode)
++			opcode = *cmd_opcode++;
++
++		if (opcode != IPA_CMD_NONE) {
++			len = opcode;
++			flags |= DMA_PREP_IMM_CMD;
++		}
++		if (last && channel->toward_ipa)
++			flags |= DMA_PREP_INTERRUPT;	/* EOT */
++
++		desc = dmaengine_prep_slave_single(channel->dma_chan,
++						   sg_dma_address(sg), len,
++						   direction, flags);
++		if (!desc) {
++			/* Out of memory; complete the transaction cancelled */
++			dev_err_ratelimited(trans->gsi->dev,
++					    "channel %u: no BAM descriptor\n",
++					    trans->channel_id);
++			trans->cancelled = true;
++			cookie = -ENOMEM;
++			break;
++		}
++
++		if (last) {
++			desc->callback = bam_trans_callback;
++			desc->callback_param = channel;
++
++			/* Must be attached before the descriptor is submitted */
++			if (direction == DMA_DEV_TO_MEM)
++				WARN_ON_ONCE(dmaengine_desc_attach_metadata(desc,
++						&trans->len, sizeof(trans->len)));
++		}
++
++		cookie = dmaengine_submit(desc);
++	}
++	trans->cookie = cookie;
++
++	return byte_count;
++}
++
++void bam_channel_update(struct gsi_channel *channel)
++{
++	struct gsi_trans_info *trans_info = &channel->trans_info;
++	u16 trans_id = trans_info->pending_id;
++	struct gsi_trans *done = NULL;
++
++	/* Pending transactions finish in order */
++	while (trans_id != trans_info->committed_id) {
++		struct gsi_trans *trans;
++
++		trans = &trans_info->trans[trans_id % channel->tre_count];
++		if (trans->cookie >= 0 &&
++		    dmaengine_tx_status(channel->dma_chan, trans->cookie,
++					NULL) != DMA_COMPLETE)
++			break;
++
++		/* An RX length is written before its cookie completes */
++		smp_rmb();
++
++		if (channel->toward_ipa)
++			gsi_trans_tx_completed(trans);
++		done = trans;
++		trans_id++;
++	}
++
++	if (done)
++		gsi_trans_move_complete(done);
++}
+diff --git a/drivers/net/ipa/gsi.c b/drivers/net/ipa/gsi.c
+index 624649484..4748de8c4 100644
+--- a/drivers/net/ipa/gsi.c
++++ b/drivers/net/ipa/gsi.c
+@@ -945,6 +945,16 @@ int gsi_channel_start(struct gsi *gsi, u32 channel_id)
+ 	struct gsi_channel *channel = &gsi->channel[channel_id];
+ 	int ret;
+ 
++	/* A BAM pipe runs whenever descriptors are queued.  Poll once, in
++	 * case a completion callback came while NAPI was disabled.
++	 */
++	if (gsi_bam(gsi)) {
++		napi_enable(&channel->napi);
++		napi_schedule(&channel->napi);
++
++		return 0;
++	}
++
+ 	/* Enable NAPI and the completion interrupt */
+ 	napi_enable(&channel->napi);
+ 	gsi_irq_ieob_enable_one(gsi, channel->evt_ring_id);
+@@ -1000,6 +1010,14 @@ int gsi_channel_stop(struct gsi *gsi, u32 channel_id)
+ 	struct gsi_channel *channel = &gsi->channel[channel_id];
+ 	int ret;
+ 
++	/* BAM pipes can't be stopped, only reset; just let them go idle */
++	if (gsi_bam(gsi)) {
++		gsi_channel_trans_quiesce(channel);
++		napi_disable(&channel->napi);
++
++		return 0;
++	}
++
+ 	ret = __gsi_channel_stop(channel, false);
+ 	if (ret)
+ 		return ret;
+@@ -1016,6 +1034,11 @@ void gsi_channel_reset(struct gsi *gsi, u32 channel_id, bool doorbell)
+ {
+ 	struct gsi_channel *channel = &gsi->channel[channel_id];
+ 
++	if (gsi_bam(gsi)) {
++		bam_channel_reset(gsi, channel_id);
++		return;
++	}
++
+ 	mutex_lock(&gsi->mutex);
+ 
+ 	gsi_channel_reset_command(channel);
+@@ -1058,13 +1081,16 @@ int gsi_channel_resume(struct gsi *gsi, u32 channel_id)
+ /* Prevent all GSI interrupts while suspended */
+ void gsi_suspend(struct gsi *gsi)
+ {
+-	disable_irq(gsi->irq);
++	/* With BAM, interrupts belong to the bam_dma driver */
++	if (!gsi_bam(gsi))
++		disable_irq(gsi->irq);
+ }
+ 
+ /* Allow all GSI interrupts again when resuming */
+ void gsi_resume(struct gsi *gsi)
+ {
+-	enable_irq(gsi->irq);
++	if (!gsi_bam(gsi))
++		enable_irq(gsi->irq);
+ }
+ 
+ void gsi_trans_tx_committed(struct gsi_trans *trans)
+@@ -1111,7 +1137,7 @@ void gsi_trans_tx_queued(struct gsi_trans *trans)
+  * We report this information to the network stack, which uses it to manage
+  * the rate at which data is sent to hardware.
+  */
+-static void gsi_trans_tx_completed(struct gsi_trans *trans)
++void gsi_trans_tx_completed(struct gsi_trans *trans)
+ {
+ 	u32 channel_id = trans->channel_id;
+ 	struct gsi *gsi = trans->gsi;
+@@ -1609,6 +1635,11 @@ void gsi_channel_update(struct gsi_channel *channel)
+ 	u32 offset;
+ 	u32 index;
+ 
++	if (gsi_bam(gsi)) {
++		bam_channel_update(channel);
++		return;
++	}
++
+ 	evt_ring = &gsi->evt_ring[evt_ring_id];
+ 	ring = &evt_ring->ring;
+ 
+@@ -1670,7 +1701,7 @@ static struct gsi_trans *gsi_channel_poll_one(struct gsi_channel *channel)
+  * polled is passed to gsi_trans_complete(), to perform remaining
+  * completion processing and retire/free the transaction.
+  */
+-static int gsi_channel_poll(struct napi_struct *napi, int budget)
++int gsi_channel_poll(struct napi_struct *napi, int budget)
+ {
+ 	struct gsi_channel *channel;
+ 	int count;
+@@ -1685,7 +1716,8 @@ static int gsi_channel_poll(struct napi_struct *napi, int budget)
+ 		gsi_trans_complete(trans);
+ 	}
+ 
+-	if (count < budget && napi_complete(napi))
++	/* BAM completion callbacks just schedule NAPI; nothing to re-enable */
++	if (count < budget && napi_complete(napi) && !gsi_bam(channel->gsi))
+ 		gsi_irq_ieob_enable_one(channel->gsi, channel->evt_ring_id);
+ 
+ 	return count;
+@@ -2069,6 +2101,9 @@ int gsi_setup(struct gsi *gsi)
+ 	u32 val;
+ 	int ret;
+ 
++	if (gsi_bam(gsi))
++		return bam_setup(gsi);
++
+ 	/* Here is where we first touch the GSI hardware */
+ 	reg = gsi_reg(gsi, GSI_STATUS);
+ 	val = ioread32(gsi->virt + reg_offset(reg));
+@@ -2104,6 +2139,11 @@ int gsi_setup(struct gsi *gsi)
+ /* Inverse of gsi_setup() */
+ void gsi_teardown(struct gsi *gsi)
+ {
++	if (gsi_bam(gsi)) {
++		bam_teardown(gsi);
++		return;
++	}
++
+ 	gsi_channel_teardown(gsi);
+ 	gsi_irq_teardown(gsi);
+ }
+@@ -2373,6 +2413,18 @@ int gsi_init(struct gsi *gsi, struct platform_device *pdev,
+ 		return -ENOMEM;
+ 	init_completion(&gsi->completion);
+ 
++	/* IPA v2.x has no GSI; its BAM pipes are bam_dma channels */
++	if (gsi_bam(gsi)) {
++		ret = bam_init(gsi, count, data);
++		if (ret) {
++			free_netdev(gsi->dummy_dev);
++			return ret;
++		}
++		mutex_init(&gsi->mutex);
++
++		return 0;
++	}
++
+ 	ret = gsi_reg_init(gsi, pdev);
+ 	if (ret)
+ 		goto err_reg_exit;
+@@ -2400,6 +2452,11 @@ int gsi_init(struct gsi *gsi, struct platform_device *pdev,
+ void gsi_exit(struct gsi *gsi)
+ {
+ 	mutex_destroy(&gsi->mutex);
++	if (gsi_bam(gsi)) {
++		bam_exit(gsi);
++		free_netdev(gsi->dummy_dev);
++		return;
++	}
+ 	gsi_channel_exit(gsi);
+ 	free_netdev(gsi->dummy_dev);
+ 	gsi_reg_exit(gsi);
+diff --git a/drivers/net/ipa/gsi.h b/drivers/net/ipa/gsi.h
+index 9d8e05d95..61848e3a9 100644
+--- a/drivers/net/ipa/gsi.h
++++ b/drivers/net/ipa/gsi.h
+@@ -21,6 +21,7 @@
+ #define GSI_TLV_MAX		64
+ 
+ struct device;
++struct dma_chan;
+ struct platform_device;
+ 
+ struct gsi;
+@@ -119,6 +120,8 @@ struct gsi_channel {
+ 	struct gsi_trans_info trans_info;
+ 
+ 	struct napi_struct napi;
++
++	struct dma_chan *dma_chan;	/* BAM DMA channel (IPA v2.x) */
+ };
+ 
+ /* Hardware values signifying the state of an event ring */
+@@ -163,6 +166,18 @@ struct gsi {
+  * Performs initialization that must wait until the GSI hardware is
+  * ready (including firmware loaded).
+  */
++/**
++ * gsi_bam() - Whether the IPA transport is BAM rather than GSI
++ * @gsi:	GSI pointer
++ *
++ * Return:	True for IPA v2.x, which moves data through BAM pipes driven
++ *		by the bam_dma dmaengine driver instead of GSI channels
++ */
++static inline bool gsi_bam(const struct gsi *gsi)
++{
++	return gsi->version < IPA_VERSION_3_0;
++}
++
+ int gsi_setup(struct gsi *gsi);
+ 
+ /**
+diff --git a/drivers/net/ipa/gsi_private.h b/drivers/net/ipa/gsi_private.h
+index 968ab1e59..3767b7545 100644
+--- a/drivers/net/ipa/gsi_private.h
++++ b/drivers/net/ipa/gsi_private.h
+@@ -12,6 +12,8 @@
+ 
+ struct gsi;
+ struct gsi_channel;
++struct ipa_gsi_endpoint_data;
++struct napi_struct;
+ struct gsi_ring;
+ struct gsi_trans;
+ 
+@@ -128,4 +130,45 @@ void gsi_trans_tx_committed(struct gsi_trans *trans);
+  */
+ void gsi_trans_tx_queued(struct gsi_trans *trans);
+ 
++/**
++ * gsi_trans_tx_completed() - Report a completed TX channel transaction
++ * @trans:	TX channel transaction that has completed
++ */
++void gsi_trans_tx_completed(struct gsi_trans *trans);
++
++/**
++ * gsi_channel_poll() - NAPI poll function for a channel
++ * @napi:	NAPI structure for the channel
++ * @budget:	Budget supplied by NAPI core
++ */
++int gsi_channel_poll(struct napi_struct *napi, int budget);
++
++/* The BAM transport used by IPA v2.x ("bam.c"); see gsi_bam().  These
++ * stand in for the GSI operations of the same names.  Channel start, stop,
++ * suspend and resume need no BAM hardware access and stay in "gsi.c".
++ */
++int bam_init(struct gsi *gsi, u32 count,
++	     const struct ipa_gsi_endpoint_data *data);
++void bam_exit(struct gsi *gsi);
++int bam_setup(struct gsi *gsi);
++void bam_teardown(struct gsi *gsi);
++void bam_channel_reset(struct gsi *gsi, u32 channel_id);
++
++/**
++ * bam_trans_prep() - Hand a transaction's buffers to the BAM DMA driver
++ * @trans:	Transaction being committed
++ *
++ * Return:	Total number of bytes in the transaction
++ *
++ * The descriptors are submitted but not issued; dma_async_issue_pending()
++ * on the channel plays the role of the GSI doorbell.
++ */
++u32 bam_trans_prep(struct gsi_trans *trans);
++
++/**
++ * bam_channel_update() - Move newly finished BAM transfers to completed
++ * @channel:	Channel to be updated
++ */
++void bam_channel_update(struct gsi_channel *channel);
++
+ #endif /* _GSI_PRIVATE_H_ */
+diff --git a/drivers/net/ipa/gsi_trans.c b/drivers/net/ipa/gsi_trans.c
+index ecd9a3b87..87e3203d5 100644
+--- a/drivers/net/ipa/gsi_trans.c
++++ b/drivers/net/ipa/gsi_trans.c
+@@ -557,6 +557,11 @@ static void __gsi_trans_commit(struct gsi_trans *trans, bool ring_db)
+ 
+ 	WARN_ON(!trans->used_count);
+ 
++	if (gsi_bam(trans->gsi)) {
++		byte_count = bam_trans_prep(trans);
++		goto committed;
++	}
++
+ 	/* Consume the entries.  If we cross the end of the ring while
+ 	 * filling them we'll switch to the beginning to finish.
+ 	 * If there is no info array we're doing a simple data
+@@ -584,6 +589,7 @@ static void __gsi_trans_commit(struct gsi_trans *trans, bool ring_db)
+ 
+ 	tre_ring->index += trans->used_count;
+ 
++committed:
+ 	trans->len = byte_count;
+ 	if (channel->toward_ipa)
+ 		gsi_trans_tx_committed(trans);
+@@ -596,7 +602,10 @@ static void __gsi_trans_commit(struct gsi_trans *trans, bool ring_db)
+ 		if (channel->toward_ipa)
+ 			gsi_trans_tx_queued(trans);
+ 		gsi_trans_move_pending(trans);
+-		gsi_channel_doorbell(channel);
++		if (gsi_bam(trans->gsi))
++			dma_async_issue_pending(channel->dma_chan);
++		else
++			gsi_channel_doorbell(channel);
+ 	}
+ }
+ 
+@@ -677,6 +686,10 @@ int gsi_trans_read_byte(struct gsi *gsi, u32 channel_id, dma_addr_t addr)
+ 
+ 	trans_info = &channel->trans_info;
+ 
++	/* Only the IPA v3.5.1 RX aggregation workaround uses this */
++	if (gsi_bam(gsi))
++		return -EOPNOTSUPP;
++
+ 	/* First reserve the TRE, if possible */
+ 	if (!gsi_trans_tre_reserve(trans_info, 1))
+ 		return -EBUSY;
+diff --git a/drivers/net/ipa/gsi_trans.h b/drivers/net/ipa/gsi_trans.h
+index c1b3386cb..1bd4b446b 100644
+--- a/drivers/net/ipa/gsi_trans.h
++++ b/drivers/net/ipa/gsi_trans.h
+@@ -8,6 +8,7 @@
+ 
+ #include <linux/completion.h>
+ #include <linux/dma-direction.h>
++#include <linux/dmaengine.h>
+ #include <linux/refcount.h>
+ #include <linux/types.h>
+ 
+@@ -69,6 +70,7 @@ struct gsi_trans {
+ 
+ 	u64 byte_count;			/* channel byte_count when committed */
+ 	u64 trans_count;		/* channel trans_count when committed */
++	dma_cookie_t cookie;		/* last BAM descriptor (IPA v2.x) */
+ };
+ 
+ /**
+diff --git a/drivers/net/ipa/ipa_data.h b/drivers/net/ipa/ipa_data.h
+index 3eb9dc2ce..e7e76cceb 100644
+--- a/drivers/net/ipa/ipa_data.h
++++ b/drivers/net/ipa/ipa_data.h
+@@ -128,6 +128,7 @@ struct ipa_gsi_endpoint_data {
+ 	u8 channel_id;
+ 	u8 endpoint_id;
+ 	bool toward_ipa;
++	const char *channel_name;	/* BAM DMA channel name (IPA v2.x) */
+ 
+ 	struct gsi_channel_data channel;
+ 	struct ipa_endpoint_data endpoint;

@@ -1,0 +1,94 @@
+From 51bf9e8ccffc1f263791a6161b7e40741fc77a05 Mon Sep 17 00:00:00 2001
+From: psigod <psigod@example.com>
+Date: Thu, 19 Nov 2026 12:55:49 +0530
+Subject: [PATCH] arm64: dts: qcom: gts3llte: IPA v2.5 node (mobile data)
+
+The last piece of the IPA v2.x port: the IPA + its BAM for the SM-T825.
+compatible qcom,msm8996-ipa; the modem loads the firmware (modem-init);
+the IPA core clock is the RPM clock (<&rpmcc RPM_SMD_IPA_CLK>, which
+mainline's msm8996 rpmcc already has); the AP drives the IPA through its
+BAM over dmaengine (AP pipes cmd 3 / lan-rx 2 / wan-tx 4 / wan-rx 5);
+interconnect MASTER_IPA (a2noc) -> SLAVE_EBI_CH0 (bimc); the ipa smp2p
+handshake entries on /smp2p-mpss. Register values from the stock T825 DT.
+The LTE DTS compiles (dtc). To confirm at a T825 probe: the ipa-shared
+region, the smp2p bit indices, and the a2noc<->bimc path.
+
+Signed-off-by: psigod <psigod@example.com>
+Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
+---
+ .../dts/qcom/msm8996-samsung-gts3llte.dts     | 65 +++++++++++++++++++
+ 1 file changed, 65 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/msm8996-samsung-gts3llte.dts b/arch/arm64/boot/dts/qcom/msm8996-samsung-gts3llte.dts
+index be9504c6a..8a9677927 100644
+--- a/arch/arm64/boot/dts/qcom/msm8996-samsung-gts3llte.dts
++++ b/arch/arm64/boot/dts/qcom/msm8996-samsung-gts3llte.dts
+@@ -50,3 +50,68 @@ &sound {
+ 
+ 	/delete-node/ spk-top-dai-link;
+ };
++
++/*
++ * IPA v2.5 — mobile data (SM-T825 only), the ipa-v2 driver port. The modem
++ * loads the IPA uC/firmware (modem-init), the RPM owns the IPA core clock,
++ * and the AP drives the IPA through its BAM over dmaengine (AP pipes
++ * cmd 3 / lan-rx 2 / wan-tx 4 / wan-rx 5, from data/ipa_data-v2.5.c). The
++ * modem must be running (t825-modem). Register values from the stock T825 DT
++ * (qcom,ipa@680000: ipa 0x680000/0x4effc, bam 0x684000/0x26934, irqs 333/432).
++ *
++ * To confirm on a T825 at probe (untestable without one): the "ipa-shared"
++ * region (here the IPA register space; the v2 driver reads SHARED_MEM_SIZE),
++ * the ipa smp2p bit indices, and that the a2noc<->bimc "memory" path is right.
++ */
++&{/smp2p-mpss} {
++	ipa_smp2p_out: ipa-ap-to-modem {
++		qcom,entry-name = "ipa";
++		#qcom,smem-state-cells = <1>;
++	};
++
++	ipa_smp2p_in: ipa-modem-to-ap {
++		qcom,entry-name = "ipa";
++		interrupt-controller;
++		#interrupt-cells = <2>;
++	};
++};
++
++&soc {
++	ipa_bam: dma-controller@684000 {
++		compatible = "qcom,bam-v1.7.0";
++		reg = <0x00684000 0x26934>;
++		interrupts = <GIC_SPI 432 IRQ_TYPE_LEVEL_HIGH>;
++		clocks = <&rpmcc RPM_SMD_IPA_CLK>;
++		clock-names = "bam_clk";
++		#dma-cells = <1>;
++		qcom,ee = <0>;
++		qcom,controlled-remotely;
++	};
++
++	ipa@680000 {
++		compatible = "qcom,msm8996-ipa";
++		reg = <0x00680000 0x4effc>,
++		      <0x00680000 0x4effc>;
++		reg-names = "ipa-reg", "ipa-shared";
++
++		interrupts-extended = <&intc GIC_SPI 333 IRQ_TYPE_EDGE_RISING>,
++				      <&ipa_smp2p_in 0 IRQ_TYPE_EDGE_RISING>,
++				      <&ipa_smp2p_in 1 IRQ_TYPE_EDGE_RISING>;
++		interrupt-names = "ipa", "ipa-clock-query", "ipa-setup-ready";
++
++		clocks = <&rpmcc RPM_SMD_IPA_CLK>;
++		clock-names = "core";
++
++		interconnects = <&a2noc MASTER_IPA &bimc SLAVE_EBI_CH0>;
++		interconnect-names = "memory";
++
++		dmas = <&ipa_bam 3>, <&ipa_bam 2>, <&ipa_bam 4>, <&ipa_bam 5>;
++		dma-names = "cmd", "lan-rx", "wan-tx", "wan-rx";
++
++		qcom,smem-states = <&ipa_smp2p_out 0>, <&ipa_smp2p_out 1>;
++		qcom,smem-state-names = "ipa-clock-enabled-valid",
++					"ipa-clock-enabled";
++
++		modem-init;
++	};
++};

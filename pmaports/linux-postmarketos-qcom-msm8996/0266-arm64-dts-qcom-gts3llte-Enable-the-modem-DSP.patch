@@ -1,0 +1,29 @@
+From 999a200ca496f5600954e590d202724631da6118 Mon Sep 17 00:00:00 2001
+From: psigod <psigod@example.com>
+Date: Sat, 21 Nov 2026 15:38:37 +0000
+Subject: [PATCH] arm64: dts: qcom: gts3llte: Enable the modem DSP
+
+The SM-T825 runs its own full LTE modem image (gts3-firmware copies it
+from the tablet), which fits the mpss_mem both models share. Needed for
+registration, SMS and, with IPA, mobile data.
+
+Signed-off-by: psigod <psigod@example.com>
+---
+ arch/arm64/boot/dts/qcom/msm8996-samsung-gts3llte.dts | 4 ----
+ 1 file changed, 4 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/msm8996-samsung-gts3llte.dts b/arch/arm64/boot/dts/qcom/msm8996-samsung-gts3llte.dts
+index 8a9677927..5df56a65e 100644
+--- a/arch/arm64/boot/dts/qcom/msm8996-samsung-gts3llte.dts
++++ b/arch/arm64/boot/dts/qcom/msm8996-samsung-gts3llte.dts
+@@ -36,10 +36,6 @@ memory@93000000 {
+ 	};
+ };
+ 
+-&mss_pil {
+-	status = "disabled";
+-};
+-
+ &tlmm {
+ 	/delete-property/ gpio-reserved-ranges;
+ 	gpio-reserved-ranges = <25 4>, <58 4>;

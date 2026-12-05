@@ -1,0 +1,255 @@
+From 7fcc61823d08db296319127f59d265305daaa43d Mon Sep 17 00:00:00 2001
+From: psigod <psigod@example.com>
+Date: Tue, 10 Nov 2026 00:04:46 +0530
+Subject: [PATCH] net: ipa: Configure endpoints, filters and memory for IPA
+ v2.x
+
+IPA v2.x lacks several registers and has a different filter table
+(checked against the downstream ipa_v2 driver):
+- the filter table has a global filter slot after the bitmap and a slot
+  for every pipe (downstream's layout, which the modem expects): filter
+  on all pipes, set bitmap bit 0, and skip the global slot
+- skip a zero-sized DMA when the filter table fills its region
+- SHARED_MEM_SIZE fields are in bytes, not 8-byte units
+- no QSB limits, resource groups or sequencer configuration
+- no STATE_AGGR_ACTIVE or AGGR_FORCE_CLOSE: close a frame through the
+  endpoint's ENDP_INIT_AGGR FORCE_CLOSE bit, close it unconditionally
+  when suspending, and reset RX channels directly (the IPA v3.5.1 RX
+  aggregation reset workaround reads STATE_AGGR_ACTIVE)
+
+From Sireesh Kodali's RFC patches 11 and 12, reworked for this driver.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/net/ipa/ipa_endpoint.c | 41 ++++++++++++++++++++++++++++++++--
+ drivers/net/ipa/ipa_main.c     |  4 ++++
+ drivers/net/ipa/ipa_mem.c      | 10 ++++++---
+ drivers/net/ipa/ipa_resource.c |  4 ++++
+ drivers/net/ipa/ipa_table.c    | 30 ++++++++++++++++++-------
+ 5 files changed, 76 insertions(+), 13 deletions(-)
+
+diff --git a/drivers/net/ipa/ipa_endpoint.c b/drivers/net/ipa/ipa_endpoint.c
+index 04327809c..79b23c460 100644
+--- a/drivers/net/ipa/ipa_endpoint.c
++++ b/drivers/net/ipa/ipa_endpoint.c
+@@ -597,6 +597,10 @@ static bool ipa_endpoint_aggr_active(struct ipa_endpoint *endpoint)
+ 
+ 	WARN_ON(!test_bit(endpoint_id, ipa->available));
+ 
++	/* IPA v2.x can't tell; see ipa_endpoint_suspend_aggr() */
++	if (ipa->version < IPA_VERSION_3_0)
++		return false;
++
+ 	reg = ipa_reg(ipa, STATE_AGGR_ACTIVE);
+ 	val = ioread32(ipa->reg_virt + reg_n_offset(reg, unit));
+ 
+@@ -613,6 +617,20 @@ static void ipa_endpoint_force_close(struct ipa_endpoint *endpoint)
+ 
+ 	WARN_ON(!test_bit(endpoint_id, ipa->available));
+ 
++	/* IPA v2.x closes the frame through the endpoint's AGGR register */
++	if (ipa->version < IPA_VERSION_3_0) {
++		u32 offset;
++		u32 val;
++
++		reg = ipa_reg(ipa, ENDP_INIT_AGGR);
++		offset = reg_n_offset(reg, endpoint_id);
++		val = ioread32(ipa->reg_virt + offset);
++		iowrite32(val | reg_bit(reg, FORCE_CLOSE),
++			  ipa->reg_virt + offset);
++
++		return;
++	}
++
+ 	reg = ipa_reg(ipa, AGGR_FORCE_CLOSE);
+ 	iowrite32(mask, ipa->reg_virt + reg_n_offset(reg, unit));
+ }
+@@ -633,6 +651,14 @@ static void ipa_endpoint_suspend_aggr(struct ipa_endpoint *endpoint)
+ 	if (!endpoint->config.aggregation)
+ 		return;
+ 
++	/* IPA v2.x can't tell whether a frame is open; closing one sends
++	 * it, which is what the suspend interrupt would lead to anyway.
++	 */
++	if (ipa->version < IPA_VERSION_3_0) {
++		ipa_endpoint_force_close(endpoint);
++		return;
++	}
++
+ 	/* Nothing to do if the endpoint doesn't have aggregation open */
+ 	if (!ipa_endpoint_aggr_active(endpoint))
+ 		return;
+@@ -1293,6 +1319,9 @@ static void ipa_endpoint_init_rsrc_grp(struct ipa_endpoint *endpoint)
+ 	const struct reg *reg;
+ 	u32 val;
+ 
++	if (ipa->version < IPA_VERSION_3_0)
++		return;		/* No resource groups */
++
+ 	reg = ipa_reg(ipa, ENDP_INIT_RSRC_GRP);
+ 	val = reg_encode(reg, ENDP_RSRC_GRP, resource_group);
+ 
+@@ -1309,6 +1338,9 @@ static void ipa_endpoint_init_seq(struct ipa_endpoint *endpoint)
+ 	if (!endpoint->toward_ipa)
+ 		return;		/* Register not valid for RX endpoints */
+ 
++	if (ipa->version < IPA_VERSION_3_0)
++		return;		/* No sequencer configuration */
++
+ 	reg = ipa_reg(ipa, ENDP_INIT_SEQ);
+ 
+ 	/* Low-order byte configures primary packet processing */
+@@ -1860,8 +1892,9 @@ static void ipa_endpoint_reset(struct ipa_endpoint *endpoint)
+ 	 * is active, we need to handle things specially to recover.
+ 	 * All other cases just need to reset the underlying GSI channel.
+ 	 */
+-	special = ipa->version < IPA_VERSION_4_0 && !endpoint->toward_ipa &&
+-			endpoint->config.aggregation;
++	special = ipa->version >= IPA_VERSION_3_0 &&
++		  ipa->version < IPA_VERSION_4_0 && !endpoint->toward_ipa &&
++		  endpoint->config.aggregation;
+ 	if (special && ipa_endpoint_aggr_active(endpoint))
+ 		ret = ipa_endpoint_reset_rx_aggr(endpoint);
+ 	else
+@@ -2272,6 +2305,10 @@ int ipa_endpoint_init(struct ipa *ipa, u32 count,
+ 			ipa->modem_tx_count++;
+ 	}
+ 
++	/* IPA v2.x filters on every pipe (the table has a slot for each) */
++	if (ipa->version < IPA_VERSION_3_0)
++		filtered = GENMASK_ULL(ipa->filter_count - 2, 0);
++
+ 	/* Make sure the set of filtered endpoints is valid */
+ 	if (!ipa_filtered_valid(ipa, filtered)) {
+ 		ipa_endpoint_exit(ipa);
+diff --git a/drivers/net/ipa/ipa_main.c b/drivers/net/ipa/ipa_main.c
+index 14ac2d2fa..50c1778c7 100644
+--- a/drivers/net/ipa/ipa_main.c
++++ b/drivers/net/ipa/ipa_main.c
+@@ -295,6 +295,10 @@ ipa_hardware_config_qsb(struct ipa *ipa, const struct ipa_data *data)
+ 	const struct reg *reg;
+ 	u32 val;
+ 
++	/* IPA v2.x has no QSB limits to configure */
++	if (ipa->version < IPA_VERSION_3_0)
++		return;
++
+ 	/* QMB 0 represents DDR; QMB 1 (if present) represents PCIe */
+ 	data0 = &data->qsb_data[IPA_QSB_MASTER_DDR];
+ 	if (data->qsb_count > 1)
+diff --git a/drivers/net/ipa/ipa_mem.c b/drivers/net/ipa/ipa_mem.c
+index eaa3c658e..7734fbe70 100644
+--- a/drivers/net/ipa/ipa_mem.c
++++ b/drivers/net/ipa/ipa_mem.c
+@@ -333,11 +333,15 @@ int ipa_mem_config(struct ipa *ipa)
+ 	reg = ipa_reg(ipa, SHARED_MEM_SIZE);
+ 	val = ioread32(ipa->reg_virt + reg_offset(reg));
+ 
+-	/* The fields in the register are in 8 byte units */
+-	ipa->mem_offset = 8 * reg_decode(reg, MEM_BADDR, val);
++	/* The fields in the register are in 8 byte units (bytes for v2.x) */
++	ipa->mem_offset = reg_decode(reg, MEM_BADDR, val);
++	if (ipa->version >= IPA_VERSION_3_0)
++		ipa->mem_offset *= 8;
+ 
+ 	/* Make sure the end is within the region's mapped space */
+-	mem_size = 8 * reg_decode(reg, MEM_SIZE, val);
++	mem_size = reg_decode(reg, MEM_SIZE, val);
++	if (ipa->version >= IPA_VERSION_3_0)
++		mem_size *= 8;
+ 
+ 	/* If the sizes don't match, issue a warning */
+ 	if (ipa->mem_offset + mem_size < ipa->mem_size) {
+diff --git a/drivers/net/ipa/ipa_resource.c b/drivers/net/ipa/ipa_resource.c
+index 1b0c4695c..07c037391 100644
+--- a/drivers/net/ipa/ipa_resource.c
++++ b/drivers/net/ipa/ipa_resource.c
+@@ -164,6 +164,10 @@ int ipa_resource_config(struct ipa *ipa, const struct ipa_resource_data *data)
+ {
+ 	u32 i;
+ 
++	/* IPA v2.x has no resource groups */
++	if (ipa->version < IPA_VERSION_3_0)
++		return 0;
++
+ 	if (!ipa_resource_limits_valid(ipa, data))
+ 		return -EINVAL;
+ 
+diff --git a/drivers/net/ipa/ipa_table.c b/drivers/net/ipa/ipa_table.c
+index 37019090b..400708f79 100644
+--- a/drivers/net/ipa/ipa_table.c
++++ b/drivers/net/ipa/ipa_table.c
+@@ -142,6 +142,15 @@ u32 ipa_table_entry_size(struct ipa *ipa)
+ 					      : sizeof(__le64);
+ }
+ 
++/* IPA v2.x filter tables have a global filter slot after the bitmap,
++ * then one slot per pipe for all pipes (as downstream sets them up, and
++ * as the modem expects them); return the number of global slots
++ */
++static u32 ipa_filter_global_count(struct ipa *ipa)
++{
++	return ipa->version < IPA_VERSION_3_0 ? 1 : 0;
++}
++
+ /* Write one table entry; return the address of the next */
+ static void *ipa_table_entry_write(struct ipa *ipa, void *virt, u64 value)
+ {
+@@ -189,7 +198,7 @@ bool ipa_filtered_valid(struct ipa *ipa, u64 filtered)
+ 		return false;
+ 	}
+ 
+-	count = hweight64(filtered);
++	count = hweight64(filtered) + ipa_filter_global_count(ipa);
+ 	if (count > ipa->filter_count) {
+ 		dev_err(dev, "too many filtering endpoints (%u > %u)\n",
+ 			count, ipa->filter_count);
+@@ -230,8 +239,8 @@ static void ipa_table_reset_add(struct gsi_trans *trans, bool filter,
+ 	if (!mem || !mem->size)
+ 		return;
+ 
+-	if (filter)
+-		first++;	/* skip over bitmap */
++	if (filter)	/* skip over bitmap and global filter slot */
++		first += 1 + ipa_filter_global_count(ipa);
+ 
+ 	offset = mem->offset + first * ipa_table_entry_size(ipa);
+ 	size = count * ipa_table_entry_size(ipa);
+@@ -430,7 +439,8 @@ static void ipa_table_init_add(struct gsi_trans *trans, bool filter, bool ipv6)
+ 		 * to hold the bitmap itself.  The size of the hashed filter
+ 		 * table is either the same as the non-hashed one, or zero.
+ 		 */
+-		count = 1 + hweight64(ipa->filtered);
++		count = 1 + ipa_filter_global_count(ipa) +
++			hweight64(ipa->filtered);
+ 		hash_count = hash_mem && hash_mem->size ? count : 0;
+ 	} else {
+ 		/* The size of a route table region determines the number
+@@ -451,11 +461,12 @@ static void ipa_table_init_add(struct gsi_trans *trans, bool filter, bool ipv6)
+ 	if (!filter)
+ 		return;
+ 
+-	/* Zero the unused space in the filter table */
++	/* Zero the unused space in the filter table (if any) */
+ 	zero_offset = mem->offset + size;
+ 	zero_size = mem->size - size;
+-	ipa_cmd_dma_shared_mem_add(trans, zero_offset, zero_size,
+-				   ipa->zero_addr, true);
++	if (zero_size)
++		ipa_cmd_dma_shared_mem_add(trans, zero_offset, zero_size,
++					   ipa->zero_addr, true);
+ 	if (!hash_size)
+ 		return;
+ 
+@@ -762,7 +773,10 @@ int ipa_table_init(struct ipa *ipa)
+ 	 * filtering, which is possible but not used.  IPA v5.0+ eliminated
+ 	 * that option, so there's no shifting required.
+ 	 */
+-	if (ipa->version < IPA_VERSION_5_0)
++	if (ipa->version < IPA_VERSION_3_0)	/* global filtering too */
++		virt = ipa_table_entry_write(ipa, virt,
++					     ipa->filtered << 1 | BIT(0));
++	else if (ipa->version < IPA_VERSION_5_0)
+ 		virt = ipa_table_entry_write(ipa, virt, ipa->filtered << 1);
+ 	else
+ 		virt = ipa_table_entry_write(ipa, virt, ipa->filtered);

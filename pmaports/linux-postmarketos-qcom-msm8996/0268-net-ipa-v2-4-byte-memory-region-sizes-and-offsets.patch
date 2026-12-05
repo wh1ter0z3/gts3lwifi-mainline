@@ -1,0 +1,62 @@
+From 6b3da14a92f44e440843885d720e589248125854 Mon Sep 17 00:00:00 2001
+From: psigod <psigod@example.com>
+Date: Sat, 21 Nov 2026 16:02:57 +0000
+Subject: [PATCH] net: ipa: v2: 4-byte memory region sizes and offsets
+
+IPA v2 tables have 32-bit entries, and its memory map (from the
+downstream driver) has 60-byte route tables and the modem region at
+0x914. Accept 4-byte multiples and alignment there, as for the modem
+region on newer versions. The v2.5 data drops its empty AP header
+region (v2.5 uses processing contexts; the region is optional).
+
+Signed-off-by: psigod <psigod@example.com>
+---
+ drivers/net/ipa/data/ipa_data-v2.5.c |  6 ------
+ drivers/net/ipa/ipa_mem.c            | 14 ++++++++++----
+ 2 files changed, 10 insertions(+), 10 deletions(-)
+
+diff --git a/drivers/net/ipa/data/ipa_data-v2.5.c b/drivers/net/ipa/data/ipa_data-v2.5.c
+index 055ac0c5f..08f906d85 100644
+--- a/drivers/net/ipa/data/ipa_data-v2.5.c
++++ b/drivers/net/ipa/data/ipa_data-v2.5.c
+@@ -212,12 +212,6 @@ static const struct ipa_mem ipa_mem_local_data[] = {
+ 		.size		= 0x0140,
+ 		.canary_count	= 1,
+ 	},
+-	{
+-		.id		= IPA_MEM_AP_HEADER,
+-		.offset		= 0x0508,
+-		.size		= 0,
+-		.canary_count	= 0,
+-	},
+ 	{
+ 		.id		= IPA_MEM_MODEM_PROC_CTX,
+ 		.offset		= 0x0510,
+diff --git a/drivers/net/ipa/ipa_mem.c b/drivers/net/ipa/ipa_mem.c
+index 7734fbe70..a0f43a8d2 100644
+--- a/drivers/net/ipa/ipa_mem.c
++++ b/drivers/net/ipa/ipa_mem.c
+@@ -235,13 +235,19 @@ static bool ipa_mem_valid_one(struct ipa *ipa, const struct ipa_mem *mem)
+ 		return false;
+ 	}
+ 
+-	/* Other than modem memory, sizes must be a multiple of 8 */
+-	size_multiple = mem_id == IPA_MEM_MODEM ? 4 : 8;
++	/* Other than modem memory, sizes must be a multiple of 8 and
++	 * offsets 8-byte aligned. IPA v2 tables have 32-bit entries:
++	 * there 4 bytes is enough for both.
++	 */
++	if (ipa->version < IPA_VERSION_3_0)
++		size_multiple = 4;
++	else
++		size_multiple = mem_id == IPA_MEM_MODEM ? 4 : 8;
+ 	if (mem->size % size_multiple)
+ 		dev_err(dev, "region %u size not a multiple of %u bytes\n",
+ 			mem_id, size_multiple);
+-	else if (mem->offset % 8)
+-		dev_err(dev, "region %u offset not 8-byte aligned\n", mem_id);
++	else if (mem->offset % (ipa->version < IPA_VERSION_3_0 ? 4 : 8))
++		dev_err(dev, "region %u offset not aligned\n", mem_id);
+ 	else if (mem->offset < mem->canary_count * sizeof(__le32))
+ 		dev_err(dev, "region %u offset too small for %hu canaries\n",
+ 			mem_id, mem->canary_count);

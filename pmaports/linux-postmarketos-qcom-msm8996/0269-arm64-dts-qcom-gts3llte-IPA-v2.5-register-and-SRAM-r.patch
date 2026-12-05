@@ -1,0 +1,46 @@
+From 997431254dc79eb7f5867d47c84e7c54211f1b89 Mon Sep 17 00:00:00 2001
+From: psigod <psigod@example.com>
+Date: Sat, 21 Nov 2026 16:20:16 +0000
+Subject: [PATCH] arm64: dts: qcom: gts3llte: IPA v2.5 register and SRAM
+ regions
+
+The IPA v2.5 registers start 0x40000 into the IPA block (downstream
+IPA_REG_BASE_OFST_v2_5), not at its start; the local memory is the
+SRAM direct-access window 0x5000 above them. With the whole block as
+ipa-reg, the first register write (COMP_SW_RESET) hung the bus and
+reset the SoC (found on an SM-T820 with a test DT).
+
+Signed-off-by: psigod <psigod@example.com>
+---
+ arch/arm64/boot/dts/qcom/msm8996-samsung-gts3llte.dts | 11 ++++++-----
+ 1 file changed, 6 insertions(+), 5 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/msm8996-samsung-gts3llte.dts b/arch/arm64/boot/dts/qcom/msm8996-samsung-gts3llte.dts
+index 5df56a65e..3df1e8300 100644
+--- a/arch/arm64/boot/dts/qcom/msm8996-samsung-gts3llte.dts
++++ b/arch/arm64/boot/dts/qcom/msm8996-samsung-gts3llte.dts
+@@ -55,9 +55,10 @@ &sound {
+  * modem must be running (t825-modem). Register values from the stock T825 DT
+  * (qcom,ipa@680000: ipa 0x680000/0x4effc, bam 0x684000/0x26934, irqs 333/432).
+  *
+- * To confirm on a T825 at probe (untestable without one): the "ipa-shared"
+- * region (here the IPA register space; the v2 driver reads SHARED_MEM_SIZE),
+- * the ipa smp2p bit indices, and that the a2noc<->bimc "memory" path is right.
++ * The IPA v2.5 registers start 0x40000 into the IPA block (0x6c0000, the
++ * downstream IPA_REG_BASE_OFST_v2_5), and its local memory is reached through
++ * the SRAM direct-access window 0x5000 above them (0x6c5000, 8 KiB).
++ * To confirm on a T825: the ipa smp2p bit indices, and the a2noc<->bimc path.
+  */
+ &{/smp2p-mpss} {
+ 	ipa_smp2p_out: ipa-ap-to-modem {
+@@ -86,8 +87,8 @@ ipa_bam: dma-controller@684000 {
+ 
+ 	ipa@680000 {
+ 		compatible = "qcom,msm8996-ipa";
+-		reg = <0x00680000 0x4effc>,
+-		      <0x00680000 0x4effc>;
++		reg = <0x006c0000 0x5000>,
++		      <0x006c5000 0x2000>;
+ 		reg-names = "ipa-reg", "ipa-shared";
+ 
+ 		interrupts-extended = <&intc GIC_SPI 333 IRQ_TYPE_EDGE_RISING>,

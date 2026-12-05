@@ -1,0 +1,78 @@
+From 4f915736582af0c91a4fdab3c0bb8a814dc3fbae Mon Sep 17 00:00:00 2001
+From: psigod <psigod@example.com>
+Date: Sat, 21 Nov 2026 16:00:29 +0000
+Subject: [PATCH] net: ipa: v2.5: Put the table canaries on the hashed regions
+
+IPA v2 has no hashed tables, so their regions are empty. The memory
+validation rejects an empty region without canaries ("empty memory
+region 2" at probe on an MSM8996). As in the IPA v4.2 data, the
+canaries belong to the (empty) hashed region; it has the same offset
+as the non-hashed one, so the layout is unchanged.
+
+Signed-off-by: psigod <psigod@example.com>
+---
+ drivers/net/ipa/data/ipa_data-v2.5.c | 16 ++++++++--------
+ 1 file changed, 8 insertions(+), 8 deletions(-)
+
+diff --git a/drivers/net/ipa/data/ipa_data-v2.5.c b/drivers/net/ipa/data/ipa_data-v2.5.c
+index ef90da1c5..055ac0c5f 100644
+--- a/drivers/net/ipa/data/ipa_data-v2.5.c
++++ b/drivers/net/ipa/data/ipa_data-v2.5.c
+@@ -162,49 +162,49 @@ static const struct ipa_mem ipa_mem_local_data[] = {
+ 		.id		= IPA_MEM_V4_FILTER_HASHED,
+ 		.offset		= 0x0288,
+ 		.size		= 0,
+-		.canary_count	= 0,
++		.canary_count	= 2,
+ 	},
+ 	{
+ 		.id		= IPA_MEM_V4_FILTER,
+ 		.offset		= 0x0288,
+ 		.size		= 0x0058,
+-		.canary_count	= 2,
++		.canary_count	= 0,
+ 	},
+ 	{
+ 		.id		= IPA_MEM_V6_FILTER_HASHED,
+ 		.offset		= 0x02e8,
+ 		.size		= 0,
+-		.canary_count	= 0,
++		.canary_count	= 2,
+ 	},
+ 	{
+ 		.id		= IPA_MEM_V6_FILTER,
+ 		.offset		= 0x02e8,
+ 		.size		= 0x0058,
+-		.canary_count	= 2,
++		.canary_count	= 0,
+ 	},
+ 	{
+ 		.id		= IPA_MEM_V4_ROUTE_HASHED,
+ 		.offset		= 0x0348,
+ 		.size		= 0,
+-		.canary_count	= 0,
++		.canary_count	= 2,
+ 	},
+ 	{
+ 		.id		= IPA_MEM_V4_ROUTE,
+ 		.offset		= 0x0348,
+ 		.size		= 0x003c,
+-		.canary_count	= 2,
++		.canary_count	= 0,
+ 	},
+ 	{
+ 		.id		= IPA_MEM_V6_ROUTE_HASHED,
+ 		.offset		= 0x0388,
+ 		.size		= 0,
+-		.canary_count	= 0,
++		.canary_count	= 1,
+ 	},
+ 	{
+ 		.id		= IPA_MEM_V6_ROUTE,
+ 		.offset		= 0x0388,
+ 		.size		= 0x003c,
+-		.canary_count	= 1,
++		.canary_count	= 0,
+ 	},
+ 	{
+ 		.id		= IPA_MEM_MODEM_HEADER,

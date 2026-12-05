@@ -9,7 +9,7 @@ index 601fa9f44e..6e8c5503ec 100644
 -pkgver=6.19.5
 -pkgrel=0
 +pkgver=7.3.1
-+pkgrel=32
++pkgrel=91
  pkgdesc="Kernel close to mainline with extra patches for Qualcomm MSM8996 devices"
  arch="aarch64"
  _carch="arm64"
@@ -18,7 +18,7 @@ index 601fa9f44e..6e8c5503ec 100644
  license="GPL-2.0-only"
  options="!strip !check !tracedeps
  	pmb:cross-native
-@@ -28,16 +28,285 @@ makedepends="
+@@ -28,16 +28,305 @@ makedepends="
  "
  
  # Source
@@ -292,6 +292,26 @@ index 601fa9f44e..6e8c5503ec 100644
 +	0248-media-venus-End-the-session-of-an-instance-closed-before-its-buffers.patch
 +	0249-drm-panel-ams968hh01-mDNIe-screen-modes-and-the-downstream-sysfs.patch
 +	0250-drm-panel-ams968hh01-Wait-before-a-quick-power-on-after-power-off.patch
++	0251-doc-dmaengine-client-api-Add-immediate-commands-in-t.patch
++	0252-dmaengine-Add-support-for-immediate-commands-in-the-.patch
++	0253-dmaengine-qcom-bam_dma-Add-support-for-immediate-com.patch
++	0254-dmaengine-qcom-bam_dma-Add-support-for-metadata.patch
++	0255-net-ipa-Add-IPA-v2.x-versions-and-the-IPA-v2.5-regis.patch
++	0256-net-ipa-Parse-the-IPA-v2.x-packet-status.patch
++	0257-net-ipa-Number-IPA-v2.x-interrupts.patch
++	0258-net-ipa-Add-timeout-for-ipa_cmd_pipeline_clear_wait.patch
++	0259-dmaengine-qcom-bam_dma-Order-the-metadata-write-befo.patch
++	0260-net-ipa-Add-the-BAM-transport-for-IPA-v2.x.patch
++	0261-net-ipa-Add-the-IPA-v2.x-commands-and-32-bit-tables.patch
++	0262-net-ipa-Configure-endpoints-filters-and-memory-for-I.patch
++	0263-net-ipa-Add-the-IPA-v2.x-microcontroller-and-QMI-dif.patch
++	0264-net-ipa-Add-the-IPA-v2.5-MSM8996-configuration-data.patch
++	0265-arm64-dts-qcom-gts3llte-IPA-v2.5-node-mobile-data.patch
++	0266-arm64-dts-qcom-gts3llte-Enable-the-modem-DSP.patch
++	0267-net-ipa-v2.5-Put-the-table-canaries-on-the-hashed-re.patch
++	0268-net-ipa-v2-4-byte-memory-region-sizes-and-offsets.patch
++	0269-arm64-dts-qcom-gts3llte-IPA-v2.5-register-and-SRAM-r.patch
++	0270-net-ipa-v2-Table-address-bound-and-default-route.patch
  "
 -builddir="$srcdir/linux-$_tag"
 +builddir="$srcdir/linux-$pkgver"
@@ -307,7 +327,7 @@ index 601fa9f44e..6e8c5503ec 100644
  }
  
  build() {
-@@ -61,6 +330,271 @@ package() {
+@@ -61,6 +350,291 @@ package() {
  		INSTALL_DTBS_PATH="$pkgdir"/boot/dtbs
  }
  sha512sums="
@@ -580,4 +600,24 @@ index 601fa9f44e..6e8c5503ec 100644
 +819f4856a14ac029767e3e3ec16337e27eabee8d2da8361be5f33d3110c5a79ff33d56b93b6bca1a24a21a6299dd743515f67dc1dc14673f846336ae45b40344  0248-media-venus-End-the-session-of-an-instance-closed-before-its-buffers.patch
 +af3d400aa996e9178cf45cc17fe4ceec227148c743ac4d3c8877103d817fe7744fb7b9a005bc696a53b266a25582ebdba74deb7031f6a5e55127ef7ec847cdbd  0249-drm-panel-ams968hh01-mDNIe-screen-modes-and-the-downstream-sysfs.patch
 +a113efd7ca4f03f0c231b96f7066f3e1695a39c2803408d0a0a67d5777883afbb11b16a957488f8ca4d730bab5f70edf2d145dfbae52e514d6757f8f34c07ac8  0250-drm-panel-ams968hh01-Wait-before-a-quick-power-on-after-power-off.patch
++ffda585cf49f1edccd7454ef259d1b60f23510550b749fc1326124ba93368d39a5b0c8b9986be65e5186e0e601e305d7b95f01fbbd16e4fa05f8dffeef9ed3f4  0251-doc-dmaengine-client-api-Add-immediate-commands-in-t.patch
++ba7bc756cf2f716f1587d3b18a5c8ae28253447f7dfc7a4d8ce784063147becf2ed42da34e562dbd6a83289373f5ae03d7ed53cfa3af90e176b80ce1a5816827  0252-dmaengine-Add-support-for-immediate-commands-in-the-.patch
++fbd94b9ef084cae340720e9f71b423a3a5995ed56d9d0f61e97b2c24bff1261cbdb525db7b68ef2aea2e2dfaeeb34edaf3160ff782b79aa965fde751d6f9a73d  0253-dmaengine-qcom-bam_dma-Add-support-for-immediate-com.patch
++761dd4180aedb9f8b6bded4fe6c71120f7665042252a940c0637adb476885e12b1901717337033b59ada35836d8779347d391fada102fc56e3e0c23702d15c12  0254-dmaengine-qcom-bam_dma-Add-support-for-metadata.patch
++97cd038b2fca151c69e986dc764bcc2c6400d049b9c1ee0c5fa95e9a50f0c6c787be62d9416ba9691edc857db3db2f542128f31d9b9f36601b5d526ebd2bd8db  0255-net-ipa-Add-IPA-v2.x-versions-and-the-IPA-v2.5-regis.patch
++c73e2b083d3b8e31417fc0078743f550c4d7ac29b2d47fe4b87e3d19f180e74b554364b3400fdbbabb9ec816684ac4c31cf7b115d8f189cd9764d54fb0bfc092  0256-net-ipa-Parse-the-IPA-v2.x-packet-status.patch
++c57942b9f15a2b455488542dc43c33c2e143b26ba8986cf32cb7e795e2df52ccc86f126752a689ba83019bf12e666d78562228e588c6da99ab98f17c484ff04c  0257-net-ipa-Number-IPA-v2.x-interrupts.patch
++41e7b601b80568a2fd6ce18070000e120fe13f3b0a3d8703e9bf83ed36a67595f3c192d6712cce6616de07c897899cd9185cd3b1a532e08d703f778c23e4c74e  0258-net-ipa-Add-timeout-for-ipa_cmd_pipeline_clear_wait.patch
++296e19b899dd7cade040b59b023da678783d5c842be4e1ea3905764e9f66bc751169361e57976673d9ce7534fd956361c981657b3edc5f4d482fd372fb18085f  0259-dmaengine-qcom-bam_dma-Order-the-metadata-write-befo.patch
++006d28cb8c1708690b030fb8e6063a1ce87e174a5409772687604eacfc7067e4dcbb55ebb689cced1d5a45f151c505ed1aee7efb64593d32ec6640d50c9c41fe  0260-net-ipa-Add-the-BAM-transport-for-IPA-v2.x.patch
++9e3f4289c6529a40de9ff087efca869ff84247ae9ae9bc21c0d424e6d38ca0bd9a1ec16001ebd7ec6a62c38ce3075525545881d7e31a54b5a65d3b23739d6750  0261-net-ipa-Add-the-IPA-v2.x-commands-and-32-bit-tables.patch
++d9e1adf6e857475c6f72b105ebdc8774bba5dfc8f15911ff76183aaa97f86e4a68b8218d012c9915ac5943e85f01263e85e4b98e9fb02ac10833ab465658f979  0262-net-ipa-Configure-endpoints-filters-and-memory-for-I.patch
++81b14e3b0b04e8e2d1434ea59eb9230e35e4a26177c8848f51afc402846167e9f10d54230c89c217a5c90fda0535fc75666dad95f2be46626ac7ad4b20cf3fda  0263-net-ipa-Add-the-IPA-v2.x-microcontroller-and-QMI-dif.patch
++4ac7e875f3344e8a272be0c38d7e7dd41b40e322bce6bff21da474c4022787a2022a269153b0feb7e7ed81876862f3b1e2cc473aad4417d2350959ac2a45f133  0264-net-ipa-Add-the-IPA-v2.5-MSM8996-configuration-data.patch
++ef52b3439b0249804941d01d1a9bee53eacf6d59adf5d91da13154a6faf003e06cd281e221e572f212fb921f45ee98e2c7ca0e9d741a2c4fd277b107f879c094  0265-arm64-dts-qcom-gts3llte-IPA-v2.5-node-mobile-data.patch
++c22438b26857641692ab3704d358f751a5db6e97d1f187126e49ace6cd56987b1752aa86363539174d0e8f2d82d6d3716143c7c665158a806d3db5a0bf196be8  0266-arm64-dts-qcom-gts3llte-Enable-the-modem-DSP.patch
++7e8d133daff9381133d1680cc6596ddd6d210e488d582dd3d26a1b75697fe85dc8ff7e84cb5ce4da540f2be3140d7445a931fe665f30a096f745a546372d97c3  0267-net-ipa-v2.5-Put-the-table-canaries-on-the-hashed-re.patch
++0b11b69cdcac1b993c9d73e113665fdd28e68122a24d75d99a00c6b8d47a86a594f29db30958f6f50029ff4e45c4e6cdcb7983a71a734ecd6340dcb151a851bd  0268-net-ipa-v2-4-byte-memory-region-sizes-and-offsets.patch
++6853659df5e855d85cc5ebffe3715bfeec393d88a08c01c14658a39e6aef1082a7b71e78f7969a900ec595b4c891a39032726f7ce6d12655d14b62fa07f1d277  0269-arm64-dts-qcom-gts3llte-IPA-v2.5-register-and-SRAM-r.patch
++4c2a23363dc88d2aeb900d864c8beba182f431e8abef3a7345f9f69d687a4bba010145608fc437c968849166ff4fb7e39a8706a37d0b96ce452bcfb56613363a  0270-net-ipa-v2-Table-address-bound-and-default-route.patch
  "
