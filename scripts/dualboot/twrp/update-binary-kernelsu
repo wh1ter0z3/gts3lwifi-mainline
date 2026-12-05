@@ -1,0 +1,51 @@
+#!/sbin/sh
+# Galaxy Tab S3: turns KernelSU (root for Android) on or off for the Android
+# the Android zip (mkandroidzip.sh) or the installer (update-binary) put on
+# the tablet. gsi-init loads KernelSU at every start when Android's data
+# partition holds .gts3/kernelsu.ko, and only when the first line of
+# .gts3/kernelsu.ko.kver is the version (uname -v) of the very kernel build
+# that is running (the module fits that build only; the second line,
+# "ksu=...", names the KernelSU release). Nura and the recovery never load it.
+#
+# The zip holds kernelsu.ko and kernelsu.ko.kver (install), or a file named
+# "remove" (gts3-kernelsu-remove.zip: deletes them). Install it in OrangeFox
+# on the mainline kernel (lk2nd's "orangefox" entry): it has the layout's
+# partitions in /dev/block/gts3.
+#
+# Arguments (update-binary protocol): <api> <outfd> <zip>
+# Test override: DATA_DEV (Android's data partition)
+OUTFD=$2
+ZIP=$3
+W=/tmp/gts3-kernelsu
+M=$W/data
+DEV=${DATA_DEV:-/dev/block/gts3/android_data}
+
+ui() { echo "ui_print $*" >&"$OUTFD"; echo "ui_print" >&"$OUTFD"; }
+die() { ui "ERROR: $*"; ui "Nothing on the tablet was changed."; cleanup; exit 1; }
+cleanup() { umount "$M" 2> /dev/null; cd /; rm -rf "$W"; }
+
+ui "Galaxy Tab S3: KernelSU"
+rm -rf "$W" && mkdir -p "$M" && cd "$W" || die "no room in /tmp"
+unzip -o "$ZIP" kernelsu.ko kernelsu.ko.kver remove > /dev/null 2>&1
+[ -e "$DEV" ] || die "no Android data partition ($DEV): install the Android zip first"
+mount -t ext4 -o rw,noatime "$DEV" "$M" || die "can't mount Android's data ($DEV)"
+[ -d "$M/.gts3" ] || die "this data partition has no .gts3 folder: not an Android from these zips"
+
+if [ -f remove ]; then
+	rm -f "$M/.gts3/kernelsu.ko" "$M/.gts3/kernelsu.ko.kver" || die "can't delete the module"
+	sync
+	ui "KernelSU is off from the next start (the manager app stays installed)."
+else
+	[ -s kernelsu.ko ] && [ -s kernelsu.ko.kver ] || die "this zip has no kernelsu.ko"
+	cp kernelsu.ko "$M/.gts3/kernelsu.ko.new" && cp kernelsu.ko.kver "$M/.gts3/kernelsu.ko.kver" &&
+		chmod 0600 "$M/.gts3/kernelsu.ko.new" "$M/.gts3/kernelsu.ko.kver" &&
+		mv "$M/.gts3/kernelsu.ko.new" "$M/.gts3/kernelsu.ko" || die "can't write the module"
+	sync
+	ui "KernelSU is on from the next start, for the kernel:"
+	ui "  $(head -n 1 kernelsu.ko.kver)"
+	ui "Then install the KernelSU manager app, $(sed -n 's/^ksu=//p' kernelsu.ko.kver),"
+	ui "from https://github.com/tiann/KernelSU/releases"
+	ui "Another kernel (a newer release) needs this zip from that release."
+fi
+cleanup
+exit 0
