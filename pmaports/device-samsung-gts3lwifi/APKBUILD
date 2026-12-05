@@ -54,6 +54,7 @@ source="
 	gts3-gnss-tqftpserv.conf
 	90-gts3-gnss.rules
 	60-gts3-unl0kr.conf
+	gts3-firefox.js
 	60-gts3-wifi-powersave.conf
 	20-gts3-dualboot.sh
 	gts3-boot
@@ -116,6 +117,9 @@ package() {
 	# unlock screen of an encrypted Nura: draw through DRM (#33)
 	install -Dm644 "$srcdir"/60-gts3-unl0kr.conf \
 		"$pkgdir"/usr/share/unl0kr/unl0kr.conf.d/60-gts3-unl0kr.conf
+	# Firefox: WebRender on the GPU (#23)
+	install -Dm644 "$srcdir"/gts3-firefox.js \
+		"$pkgdir"/usr/lib/firefox/browser/defaults/preferences/gts3.js
 
 	# Bluetooth address from the efs partition (see gts3-bdaddr)
 	install -Dm755 "$srcdir"/gts3-bdaddr "$pkgdir"/usr/sbin/gts3-bdaddr
@@ -306,6 +310,7 @@ be4208211112f3e4b0950b490819de2bcf9760d45a1d5b390de5b7fd60e2a6ea8cee3cb6202ef52b
 890ad6c4e69004e5ab7a36238fc63f7b737dde5fb1243417c2aad0f43d128005bdb16bfa437db0c7842cce159de0fba66e54cedb6941f06bab6d392f7802c3dd  gts3-gnss-tqftpserv.conf
 17121aa9e94150b45002c245654dbc35174e118c26ced70d986d878b33b00b187ae9d5f723035e29f8ec9f3dcee10b95077413c45e9ed2ed7b2f4f62cd0c311d  90-gts3-gnss.rules
 278312468dfc286b54271393dc89cf830de6a7134a3494512b4d677b446997920231a54be484c6b83f8251c3d207af36843e48a1b4b0573cf83ae0ba8f2b7ac8  60-gts3-unl0kr.conf
+5aea43c0d3272faa717a65402b8b8ace15d51278296ffe7d014a1aaac306f6ae11d002b708926965d672138bdd80f6ec5f10645d2971b1c289ad9cd63e4283bb  gts3-firefox.js
 39b3a196e9b0abc725a4fbdb40215eaa2dd293741adeb22d57f6b383d2aedac21f63a1d0ced03fc4c84a42d462ead0df14a0be1693d70c0b239ba6de53da0b34  60-gts3-wifi-powersave.conf
 33df42dba466f925d06102e811a54c87a788ada4a0b228e9185702d952f847e26308e1d11025db04eea588ef5cbe7ec6741f187d9a361fb2bf0b731d83c8d2de  20-gts3-dualboot.sh
 2c67cce3cc981abbb6be74e693dca7bfdcb328a60ae8bd4578e36a9d6920bed97a1b5eb39b43022a9694b0f358d8e855ca9f28d59a9758d92ab9b9adbd8d2e97  gts3-boot
