@@ -109,8 +109,16 @@ For both, copy both zips into the same folder.
   Install the zip in OrangeFox: it writes only the system partition and
   keeps the vendor, the data and the boot menu, as on a Treble phone. After
   a different Android than before, Wipe → Format Data.
-- **Updating:** install the newer zip the same way (it erases again: back
-  up first).
+- **Updating** (zips after test 5, also over a test 5 install): install the newer zip
+  the same way, the Nura zip with the Android zip next to it if you have
+  both. It finds your installation and updates it: your data, apps and
+  files, Nura's settings and the boot menu's default stay. It writes the
+  new vendor, kernels, recovery and lk2nd, updates Nura's packages in place,
+  and writes the new Android system only over its own (a GSI you put on
+  with `gts3-flash-gsi.zip` stays). An encrypted Nura is left as it is:
+  update it from Nura. For a fresh install that erases everything, put an
+  empty file named `gts3-fresh-install` next to the zip. Root (KernelSU)
+  needs that release's KernelSU zip after an update.
 - **Back to stock:** flash Samsung's firmware for your model with Odin.
 
 ## If something goes wrong

@@ -17,6 +17,13 @@
 # flashes lk2nd v2 to the start of the boot partition. Each way it adds
 # OrangeFox on our kernel as lk2nd's "orangefox" entry, if the zip has it
 # (android/recovery).
+# An UPDATE instead, when a layout from these zips with every partition the
+# install needs is already there: the layout, Android's data, Nura (updated
+# in place from the zip's nura-repo/, if it has one) and the boot entries
+# the user has stay; the vendor, the kernels, the recovery and lk2nd are
+# written again, the system only when it is the zip's own Android line (an
+# installed GSI from elsewhere stays). An empty file gts3-fresh-install next
+# to the zip (or GTS3_FRESH=1): a fresh install, everything erased.
 #
 # Runs under the zip's busybox (recoveries differ in their tools, and their
 # mksh computes in 32 bits). From the recovery: sgdisk, mke2fs, e2fsck,
@@ -85,8 +92,9 @@ KEEP=
 ui() { echo "ui_print $*" >&"$OUTFD"; echo "ui_print" >&"$OUTFD"; }
 die() {
 	ui "ERROR: $*"
-	[ -n "${ERASED:-}" ] && ui "userdata was changed: run this installer again" ||
-		ui "Nothing on the tablet was changed."
+	if [ -n "${ERASED:-}" ]; then ui "userdata was changed: run this installer again"
+	elif [ -n "${UPDATED:-}" ]; then ui "$UPDATED was updated, the rest not yet: run this installer again"
+	else ui "Nothing on the tablet was changed."; fi
 	cleanup
 	exit 1
 }
@@ -148,6 +156,16 @@ gts3lwifi) DTB=apq8096-samsung-gts3lwifi.dtb ;;
 gts3llte) DTB=msm8996-samsung-gts3llte.dtb ;;
 *) die "not a Galaxy Tab S3 (model: '$MODEL')" ;;
 esac
+# a whole install starts from an empty work directory: files of a zip
+# installed before in the same recovery session (its nura.env, android/)
+# would change what this one does. The staged ones share it.
+if [ "$STAGE" = all ] && [ -d "$W" ]; then
+	for m in "$W/nura/boot" "$W/nura/sys" "$W/nura/proc" "$W/nura/dev" "$W/nura" "$W/mnt" "$W/los" "$W/d" "$W/bm" "$W/sm" "$W/wb"; do
+		umount "$m" 2> /dev/null
+	done
+	for l in $(cat "$W/loops" 2> /dev/null); do losetup -d "$l" 2> /dev/null; done
+	rm -rf "${W:?}"/* || die "can't empty $W"
+fi
 mkdir -p "$W" "$G" "$W/mnt"
 cd "$W" || die "no $W"
 
@@ -228,6 +246,49 @@ fde_unlock() {
 	sync
 	umount "$W/nura/sys" "$W/nura/proc" "$W/nura/dev" "$W/nura/boot" "$W/nura" || die "umount"
 }
+# An update: Nura's packages updated in place, from the zip's nura-repo/ (the
+# packages that changed since the release before; its index is signed with
+# the key the release images trust, pmos@local-6b0482fe) through Nura's own
+# apk, without network. The kernel package's triggers make the boot files
+# (vmlinuz, initramfs) again on the boot partition. An encrypted Nura stays
+# as it is: the recovery can't open it.
+nura_update() {
+	if ! unzip -l "$ZIP" 'nura-repo/aarch64/APKINDEX.tar.gz' > /dev/null 2>&1; then
+		ui "Nura: kept as it is (this zip has no update for it)"
+		return 0
+	fi
+	if [ "$(dd if="$G/nura" bs=6 count=1 2> /dev/null | od -An -tx1 | tr -d ' ')" = 4c554b53babe ]; then
+		ui "Nura: encrypted, kept as it is: update it from Nura (docs/install.md)"
+		return 0
+	fi
+	ui "Nura: updating its packages (a few minutes)..."
+	mkdir -p "$W/nura"
+	mount -t ext4 "$G/nura" "$W/nura" || die "mount Nura's root"
+	mount -t ext2 "$G/gts3_boot" "$W/nura/boot" 2> /dev/null || mount -t ext4 "$G/gts3_boot" "$W/nura/boot" ||
+		die "mount boot"
+	for d in dev proc sys; do mount --bind "/$d" "$W/nura/$d" || die "bind /$d"; done
+	ch() { chroot "$W/nura" /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root "$@"; }
+	R=$W/nura/tmp/gts3-repo
+	rm -rf "$R" && mkdir -p "$R" && unzip -o -q "$ZIP" 'nura-repo/*' -d "$R" || die "unpacking Nura's packages"
+	(cd "$R" && grep ' nura-repo/' "$W/SHA256SUMS" | sha256sum -c -s) || die "Nura's packages in the zip are damaged, download it again"
+	h=usr/share/mkinitfs/hooks/20-gts3-dualboot.sh
+	[ ! -s pc/20-gts3-dualboot.sh ] || cmp -s pc/20-gts3-dualboot.sh "$W/nura/$h" || cp pc/20-gts3-dualboot.sh "$W/nura/$h" ||
+		die "the layout hook"
+	UPDATED="Nura"
+	ch apk upgrade --no-network --no-interactive --repositories-file /dev/null --repository /tmp/gts3-repo/nura-repo \
+		> "$W/nura-update.log" 2>&1 || die "updating Nura: $(grep -i error "$W/nura-update.log" | tail -n 1)"
+	if [ -s "$R/nura-repo/add" ]; then
+		# packages new in this release
+		ch apk add --no-network --no-interactive --repositories-file /dev/null --repository /tmp/gts3-repo/nura-repo \
+			$(cat "$R/nura-repo/add") >> "$W/nura-update.log" 2>&1 ||
+			die "adding Nura's new packages: $(grep -i error "$W/nura-update.log" | tail -n 1)"
+	fi
+	grep -c '^([0-9]*/[0-9]*) Upgrading' "$W/nura-update.log" > "$W/nura-n" || :
+	rm -rf "$R"
+	sync
+	umount "$W/nura/sys" "$W/nura/proc" "$W/nura/dev" "$W/nura/boot" "$W/nura" || die "umount"
+	ui "Nura: $(cat "$W/nura-n") packages updated"
+}
 # The Wi-Fi board data in Nura's root too: the driver loads before
 # gts3-firmware copies it from the boot partition, so without this Nura's
 # first start has the world regulatory domain (5 GHz limited)
@@ -254,6 +315,7 @@ ice_cmdline() {
 # then gives lk2nd's menu
 haslk2nd() { head -c 4194304 "$1" 2> /dev/null | grep -a -q lk2nd; }
 flashlk2nd() {
+	DONE=Done; [ -z "${UPDATE:-}" ] || DONE=Updated
 	if [ -n "$HAS_LOS" ]; then
 		if ! haslk2nd "$RECOVERY_DEV"; then
 			# what was there first (a TWRP, Samsung's recovery), to the zip's folder
@@ -264,16 +326,18 @@ flashlk2nd() {
 		fi
 		ui "lk2nd v2 to the recovery partition..."
 		dd if="$W/$LK2ND" of="$RECOVERY_DEV" bs=4096 conv=notrunc,fsync 2> /dev/null || die "writing lk2nd"
-		ui "Done ($SETUP). Reboot: LineageOS"
+		ui "$DONE ($SETUP). Reboot: LineageOS"
 		ui "(Power + Volume Up + Home at power-on, or \"reboot recovery\": lk2nd's menu, with $([ -n "$1" ] && echo "nura and ")orangefox)."
 		return 0
 	fi
 	ui "lk2nd v2..."
 	dd if="$W/$LK2ND" of="$BOOT_DEV" bs=4096 conv=notrunc,fsync 2> /dev/null || die "writing lk2nd"
-	if [ -n "$1" ]; then
-		ui "Done ($SETUP). Reboot: lk2nd starts Nura"
+	if [ -n "${UPDATE:-}" ] && [ -n "${BOOTS:-}" ]; then
+		ui "$DONE ($SETUP). Reboot: lk2nd starts \"$BOOTS\" (as before)"
+	elif [ -n "$1" ]; then
+		ui "$DONE ($SETUP). Reboot: lk2nd starts Nura"
 	else
-		ui "Done ($SETUP). Reboot: lk2nd starts Android"
+		ui "$DONE ($SETUP). Reboot: lk2nd starts Android"
 	fi
 	ui "(Volume Down at power-on: lk2nd's menu, with orangefox)."
 }
@@ -399,9 +463,10 @@ rm -f stage.env got-* recv.* firstsetup.log
 # Small files here; the big ones (Nura's boot files, the vendor image, an
 # Android zip's system image) are checked and later written straight from
 # the zip: /tmp is RAM in a recovery
-BIG="nura-boot.tar android/vendor.img android/system.img.xz nura-root.img.xz"
+BIG="nura-boot.tar android/vendor.img android/system.img.xz nura-root.img.xz nura-repo/*"
 unzip -o -q "$ZIP" -x 'META-INF/*' $BIG || die "can't unpack the zip"
-grep -v -e ' nura-boot\.tar$' -e ' android/vendor\.img$' -e ' android/system\.img\.xz$' -e ' nura-root\.img\.xz$' SHA256SUMS > sums.small
+grep -v -e ' nura-boot\.tar$' -e ' android/vendor\.img$' -e ' android/system\.img\.xz$' -e ' nura-root\.img\.xz$' \
+	-e ' nura-repo/' SHA256SUMS > sums.small
 sha256sum -c -s sums.small 2> /dev/null || die "the zip's files are damaged, download it again"
 chmod 0755 tools/* lineage/* 2> /dev/null
 zsum() {	# <name> [zip]: the sha256 of name in the zip (this one) is the listed one
@@ -507,21 +572,6 @@ if [ "$STAGE" = all ]; then
 	esac
 	[ -z "$LOS" ] || ui "LineageOS: $(basename "$LOS")"
 	[ -z "$LOS" ] || los_device "$LOS"
-fi
-ui "Checking the zip..."
-[ -z "$ROOT" ] || zsum nura-boot.tar || die "nura-boot.tar in the zip is damaged, download it again"
-[ -z "$GSI" ] || zsum android/vendor.img "$AZIP" || die "the vendor image in $(basename "$AZIP") is damaged, download it again"
-case "$GSI" in zip:*)
-	ui "Checking the system image..."
-	zsum "${GSI#zip:}" "$AZIP" || die "the system image in $(basename "$AZIP") is damaged, download it again" ;;
-esac
-case "$ROOT" in zip:*)
-	ui "Checking Nura's root..."
-	zsum "${ROOT#zip:}" || die "Nura's root in the zip is damaged, download it again" ;;
-esac
-if [ "$STAGE" = all ] && [ -n "$ROOT" ] && [ -f "$ROOT.sha256" ]; then
-	ui "Checking $(basename "$ROOT")..."
-	[ "$(sha256sum "$ROOT" | cut -d' ' -f1)" = "$(cut -d' ' -f1 "$ROOT.sha256")" ] || die "$(basename "$ROOT") is damaged, download it again"
 fi
 
 # Where the layout goes (docs/partitions.md). Samsung's partition table
@@ -715,6 +765,64 @@ if [ -z "$ROM" ]; then
 	fi
 fi
 
+# An update: the layout this install would make is already there
+UPDATE=
+if [ "$STAGE" = all ] && [ -z "$LOS" ] && [ -z "${GTS3_FRESH:-}" ] && [ ! -e "$DIR/gts3-fresh-install" ]; then
+	if [ -n "$WHOLE" ]; then
+		set -- $(row system)
+		if [ $# = 3 ] && gpt_at "$DISK" "$2"; then
+			CDEV=$(newloop) || die "no free loop device"
+			attach "$CDEV" $((TSTART * 512)) $(((TLAST - TSTART + 1) * 512)) "$DISK" || die "losetup for the layout"
+			$SGDISK --print "$CDEV" > "$W/gpt" 2>&1 && UPDATE=1
+			$LOSETUP -d "$CDEV" || die "can't free $CDEV"
+			SRC=$DISK PBASE=$((TSTART * 512))
+		fi
+	elif gpt_at "$DATA_DEV" 0; then
+		$SGDISK --print "$DATA_DEV" > "$W/gpt" 2>&1 && UPDATE=1
+		SRC=$DATA_DEV PBASE=0
+	fi
+	for n in gts3_boot ${GSI:+android_system android_vendor android_data} ${ROOT:+nura}; do
+		[ -z "$UPDATE" ] || awk -v n="$n" '$1 ~ /^[0-9]+$/ && $NF == n { f = 1 } END { exit !f }' "$W/gpt" || UPDATE=
+	done
+fi
+# The zip's images checked before anything is changed. An update writes no
+# Nura root (its packages come from nura-repo/, checked as they are
+# unpacked) and checks the system image only if it writes it (below).
+ui "Checking the zip..."
+[ -n "$UPDATE" ] || [ -z "$ROOT" ] || zsum nura-boot.tar || die "nura-boot.tar in the zip is damaged, download it again"
+[ -z "$GSI" ] || zsum android/vendor.img "$AZIP" || die "the vendor image in $(basename "$AZIP") is damaged, download it again"
+if [ -z "$UPDATE" ]; then
+	case "$GSI" in zip:*)
+		ui "Checking the system image..."
+		zsum "${GSI#zip:}" "$AZIP" || die "the system image in $(basename "$AZIP") is damaged, download it again" ;;
+	esac
+	case "$ROOT" in zip:*)
+		ui "Checking Nura's root..."
+		zsum "${ROOT#zip:}" || die "Nura's root in the zip is damaged, download it again" ;;
+	esac
+	if [ "$STAGE" = all ] && [ -n "$ROOT" ] && [ -f "$ROOT.sha256" ]; then
+		ui "Checking $(basename "$ROOT")..."
+		[ "$(sha256sum "$ROOT" | cut -d' ' -f1)" = "$(cut -d' ' -f1 "$ROOT.sha256")" ] || die "$(basename "$ROOT") is damaged, download it again"
+	fi
+fi
+psize() {	# <name>: the size of a partition of the layout, in bytes
+	echo $((($(last "$1") - $(first "$1") + 1) * 512))
+}
+if [ -n "$UPDATE" ]; then
+	ui "Updating the installation that is there: its layout and data stay"
+	ui "(for a fresh install: an empty file gts3-fresh-install next to this zip)"
+	# Android's kernel is OrangeFox's too, and Android's modules are in its
+	# vendor image: without Android's files (a Nura zip alone) both stay
+	if [ -z "$GSI" ] && awk '$1 ~ /^[0-9]+$/ && $NF == "android_system" { f = 1 } END { exit !f }' "$W/gpt"; then
+		RDTB=
+		ui "Android and OrangeFox: kept (they share a kernel: put the Android zip next to this one to update them)"
+	fi
+	if [ -n "$GSI" ]; then
+		v=$(unzip -l "$AZIP" android/vendor.img | awk '$4 == "android/vendor.img" { print $1 }')
+		[ -n "$v" ] && [ "$v" -le "$(psize android_vendor)" ] ||
+			die "the new vendor image doesn't fit the vendor partition: a fresh install is needed"
+	fi
+else
 ERASED=1
 SYS=$(row system)
 if [ -n "$WHOLE" ]; then
@@ -786,6 +894,7 @@ chs='\376\377\377'
 dd if="$W/mbr" of="$CDEV" bs=1 seek=446 conv=notrunc,fsync 2> /dev/null || die "writing the MBR"
 sync
 [ -z "$WHOLE" ] || $LOSETUP -d "$CDEV" || die "can't free $CDEV"
+fi
 
 # A loop device for each partition, $G/<name>
 # links from an earlier run would point at loop devices now used otherwise
@@ -816,9 +925,11 @@ if [ -n "$ROOT" ]; then
 else
 	BL=gts3_boot BU=b2c1f0e4-7a31-4c5e-9d10-3f6a5e0c1aa0
 fi
-$MKE2FS -q -F -t ext2 -b 1024 -L "$BL" -U "$BU" "$G/gts3_boot" > /dev/null 2>&1 || die "mke2fs boot"
+[ -n "$UPDATE" ] || $MKE2FS -q -F -t ext2 -b 1024 -L "$BL" -U "$BU" "$G/gts3_boot" > /dev/null 2>&1 || die "mke2fs boot"
 mount -t ext2 "$G/gts3_boot" "$W/mnt" 2> /dev/null || mount -t ext4 "$G/gts3_boot" "$W/mnt" || die "mount boot"
-[ -z "$ROOT" ] || unzip -p "$ZIP" nura-boot.tar | tar -x -C "$W/mnt" || die "Nura's boot files"
+# an update keeps Nura's boot files: its kernel package owns them
+[ -n "$UPDATE" ] || [ -z "$ROOT" ] || unzip -p "$ZIP" nura-boot.tar | tar -x -C "$W/mnt" || die "Nura's boot files"
+[ -z "$UPDATE" ] || UPDATED="The boot partition"
 if [ -s "$WB" ]; then
 	mkdir -p "$W/mnt/gts3/firmware" && cp "$WB" "$W/mnt/gts3/firmware/bdwlan30.bin" || die "the Wi-Fi board data"
 fi
@@ -838,7 +949,20 @@ if [ -n "$RDTB" ]; then
 		die "the recovery's files"
 fi
 mkdir -p "$W/mnt/extlinux"
+EXT=$W/mnt/extlinux/extlinux.conf
+if [ -n "$UPDATE" ] && [ -s "$EXT" ]; then
+	# the entries there (the user's default, Nura's, own ones) without
+	# those this zip writes again: android (with a GSI), orangefox (with
+	# the recovery)
+	awk -v a="${GSI:+1}" -v r="${RDTB:+1}" '/^label / { skip = ($2 == "android" && a) || ($2 == "orangefox" && r) } !skip' "$EXT" |
+		sed -e :a -e '/^\n*$/{$d;N;ba' -e '}' > "$W/ext.keep"
+	d=orangefox; [ -z "$GSI" ] || d=android
+	grep -q '^default ' "$W/ext.keep" || sed -i "1i default $d" "$W/ext.keep"
+fi
 {
+	if [ -n "$UPDATE" ] && [ -s "$W/ext.keep" ]; then
+		cat "$W/ext.keep"
+	else
 	echo "# Galaxy Tab S3 ($SETUP). lk2nd boots the default label; switch with"
 	echo "# gts3-boot, or Volume Down at power-on for lk2nd's menu."
 	if [ -n "$ROOT" ]; then
@@ -860,6 +984,7 @@ mkdir -p "$W/mnt/extlinux"
 	else
 		echo "default android"
 	fi
+	fi
 	if [ -n "$GSI" ]; then
 		echo
 		echo "label android"
@@ -878,11 +1003,14 @@ mkdir -p "$W/mnt/extlinux"
 		echo "	fdt /gts3/recovery/gts3.dtb"
 		echo "	append $(cat android/recovery/cmdline)"
 	fi
-} > "$W/mnt/extlinux/extlinux.conf"
+} > "$EXT.new" && mv "$EXT.new" "$EXT" || die "the boot entries"
+BOOTS=$(sed -n 's/^default *//p' "$EXT" | head -n 1)
 sync
 umount "$W/mnt" || die "umount boot"
 
-if [ "$STAGE" = all ] && [ -n "$ROOT" ]; then
+if [ -n "$UPDATE" ] && [ -n "$ROOT" ]; then
+	nura_update
+elif [ "$STAGE" = all ] && [ -n "$ROOT" ]; then
 	ui "Nura: its root (a few minutes)..."
 	case "$ROOT" in
 	zip:*)	# before *.xz: the name in the zip ends in .xz too
@@ -901,25 +1029,69 @@ if [ "$STAGE" = all ] && [ -n "$ROOT" ]; then
 fi
 
 if [ -e "$G/android_data" ]; then
-	if [ -n "$GSI" ]; then ui "Android: data..."
+	if [ -n "$UPDATE" ]; then ui "Android's data: kept"
+	elif [ -n "$GSI" ]; then ui "Android: data..."
 	elif [ -n "$LOS" ]; then ui "LineageOS: data..."
 	else ui "The recovery's data partition..."; fi
-	$MKE2FS -q -F -t ext4 -L android_data "$G/android_data" > /dev/null 2>&1 || die "mke2fs android_data"
+	[ -n "$UPDATE" ] || $MKE2FS -q -F -t ext4 -L android_data "$G/android_data" > /dev/null 2>&1 || die "mke2fs android_data"
 	# Android's /metadata (gsi-init mounts it): a small file system of its own
-	# in .gts3, out of reach of Android's relabelling of /data
+	# in .gts3, out of reach of Android's relabelling of /data (an update
+	# makes it only if it isn't there)
 	if [ -n "$GSI" ]; then
-		mkdir -p "$W/d" && mount -t ext4 "$G/android_data" "$W/d" && mkdir -p "$W/d/.gts3" &&
+		mkdir -p "$W/d" && mount -t ext4 "$G/android_data" "$W/d" && mkdir -p "$W/d/.gts3" || die "Android's data"
+		if [ ! -s "$W/d/.gts3/metadata.img" ]; then
 			truncate -s 32M "$W/d/.gts3/metadata.img" &&
-			$MKE2FS -q -F -t ext4 -L metadata "$W/d/.gts3/metadata.img" > /dev/null 2>&1 &&
-			chmod 0700 "$W/d/.gts3" && chmod 0600 "$W/d/.gts3/metadata.img" &&
-			umount "$W/d" || die "Android's metadata image"
+				$MKE2FS -q -F -t ext4 -L metadata "$W/d/.gts3/metadata.img" > /dev/null 2>&1 &&
+				chmod 0700 "$W/d/.gts3" && chmod 0600 "$W/d/.gts3/metadata.img" || die "Android's metadata image"
+		fi
+		umount "$W/d" || die "umount Android's data"
 	fi
 fi
 if [ -n "$GSI" ]; then
 	ui "Android: vendor, system..."
+	[ -z "$UPDATE" ] || UPDATED="Android's vendor"
 	unzip -p "$AZIP" android/vendor.img | dd of="$G/android_vendor" bs=4M conv=fsync 2> /dev/null || die "vendor image"
 fi
-if [ "$STAGE" = all ] && [ -n "$GSI" ]; then
+# The boot partition's gts3/android/system.txt says who wrote the system:
+# "zip: <name>" these zips, "gsi: <file>" the GSI flasher. An update writes
+# the zip's system over its own Android line only; another GSI stays. Without
+# the file (installed before it existed): over a LineageOS GSI, if the zip's
+# is one too.
+WRITE_SYS=1
+if [ -n "$UPDATE" ] && [ -n "$GSI" ]; then
+	case "$GSI" in
+	zip:*)
+		mkdir -p "$W/bm" "$W/sm"
+		mark=
+		if mount -t ext2 -o ro "$G/gts3_boot" "$W/bm" 2> /dev/null || mount -t ext4 -o ro "$G/gts3_boot" "$W/bm"; then
+			mark=$(head -n 1 "$W/bm/gts3/android/system.txt" 2> /dev/null)
+			umount "$W/bm"
+		fi
+		case "$mark" in
+		zip:*) ;;
+		gsi:*) WRITE_SYS= ;;
+		*)
+			WRITE_SYS=
+			if grep -qi lineage android/system.txt 2> /dev/null &&
+				{ mount -t erofs -o ro "$G/android_system" "$W/sm" 2> /dev/null ||
+					mount -t ext4 -o ro,noload "$G/android_system" "$W/sm" 2> /dev/null; }; then
+				# a LineageOS build: ro.lineage.* in system's or product's build.prop
+				grep -qs '^ro\.lineage\.' "$W/sm/system/build.prop" "$W/sm/build.prop" \
+					"$W/sm/system/product/etc/build.prop" && WRITE_SYS=1
+				umount "$W/sm"
+			fi ;;
+		esac
+		[ -n "$WRITE_SYS" ] || ui "Android's system: kept (it isn't this zip's Android: change it with gts3-flash-gsi.zip)" ;;
+	esac
+fi
+if [ "$STAGE" = all ] && [ -n "$GSI" ] && [ -n "$WRITE_SYS" ]; then
+	if [ -n "$UPDATE" ]; then
+		case "$GSI" in zip:*)
+			ui "Checking the system image..."
+			zsum "${GSI#zip:}" "$AZIP" || die "the system image in $(basename "$AZIP") is damaged, download it again" ;;
+		esac
+		UPDATED="Android's system"
+	fi
 	# zip64 (GSI zips over 4 GB): gsi-unzip from the Android release
 	UNZIP=unzip
 	[ -x "$W/tools/gsi-unzip" ] && UNZIP=$W/tools/gsi-unzip
@@ -937,6 +1109,14 @@ if [ "$STAGE" = all ] && [ -n "$GSI" ]; then
 			dd if="$GSI" of="$G/android_system" bs=4M conv=fsync 2> /dev/null || die "system image"
 		fi ;;
 	esac
+	case "$GSI" in
+	zip:*) mark="zip: $(head -n 1 android/system.txt 2> /dev/null)" ;;
+	*) mark="gsi: $(basename "$GSI")" ;;
+	esac
+	mkdir -p "$W/bm"
+	{ mount -t ext2 "$G/gts3_boot" "$W/bm" 2> /dev/null || mount -t ext4 "$G/gts3_boot" "$W/bm"; } &&
+		mkdir -p "$W/bm/gts3/android" && echo "$mark" > "$W/bm/gts3/android/system.txt" && umount "$W/bm" ||
+		die "the boot partition's system.txt"
 fi
 sync
 HAS_LOS=${LOS:+1}

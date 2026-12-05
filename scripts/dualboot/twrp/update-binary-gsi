@@ -15,7 +15,7 @@
 #
 # Runs under the zip's busybox; from the recovery: simg2img (sparse images).
 # Arguments (update-binary protocol): <api> <outfd> <zip>
-# Test overrides: SYSTEM_DEV (the partition), GSI (the image)
+# Test overrides: SYSTEM_DEV (the partition), GSI (the image), BOOT_PART (gts3_boot)
 OUTFD=$2
 ZIP=$3
 case "$0" in /*) SELF=$0 ;; *) SELF=$PWD/$0 ;; esac
@@ -118,5 +118,12 @@ sync
 # a system image starts with a file system Android can mount: erofs or ext4
 head -c 2048 "$OUT" > "$W/head"
 isfs "$W/head" || die "android_system has no erofs or ext4 file system now: a damaged or wrong image"
+# for updates (the Android and Nura zips' update-binary): the system is the
+# user's, an update leaves it as it is
+B=${BOOT_PART:-/dev/block/gts3/gts3_boot}
+if [ -b "$B" ] && mkdir -p "$W/bm" && { mount -t ext2 "$B" "$W/bm" 2> /dev/null || mount -t ext4 "$B" "$W/bm" 2> /dev/null; }; then
+	mkdir -p "$W/bm/gts3/android" && echo "gsi: $(basename "$GSI")" > "$W/bm/gts3/android/system.txt"
+	umount "$W/bm"
+fi
 ui "Done. A different Android than before: Format Data (Wipe), then reboot."
 exit 0

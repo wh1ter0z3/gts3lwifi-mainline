@@ -16,6 +16,11 @@
 # FP_DIR=<dir with system/lib64 and vendor/lib64>: Samsung's fingerprint
 # libraries for Nura, used when the tablet has none left (blobs/fingerprint).
 # README=<file>: README.txt in the zip.
+# NURA_REPO=<dir>: Nura's update, nura-repo/ in the zip: <dir>/aarch64 with
+# the packages that changed since the release before and their index
+# (APKINDEX.tar.gz, signed with the key the release images trust), and
+# optionally <dir>/add, packages new in this release. On an installed Nura
+# the zip updates it in place (update-binary, nura_update).
 # usage: mkdualbootzip.sh <payload dir> <lk2nd dir> <busybox> <xz> <fde dir> <gsi-unzip|-> <out.zip>
 #   lk2nd dir: lk2nd-gts3lwifi.img and/or lk2nd-gts3llte.img (v2)
 set -eu
@@ -28,9 +33,9 @@ if [ "$FDE" != - ] && ! { [ -x "$FDE/cs/cryptsetup" ] && [ -s "$FDE/aarch64/APKI
 fi
 HERE=$(cd "$(dirname "$0")" && pwd)
 [ -f "$PAY/nura-boot.tar" ] && [ -f "$PAY/nura.env" ] || { echo "no payload in $PAY" >&2; exit 1; }
-python3 - "$PAY" "$LK" "$BB" "$XZ" "$FDE" "$UNZ" "$HERE/update-binary" "$OUT" "$HERE/.." "${NURA_ROOT:-}" "${NURA_TXT:-}" "${FP_DIR:-}" "${README:-}" <<'PY'
+python3 - "$PAY" "$LK" "$BB" "$XZ" "$FDE" "$UNZ" "$HERE/update-binary" "$OUT" "$HERE/.." "${NURA_ROOT:-}" "${NURA_TXT:-}" "${FP_DIR:-}" "${README:-}" "${NURA_REPO:-}" <<'PY'
 import hashlib, os, sys, zipfile
-pay, lk, bb, xz, fde, unz, ub, out, dualboot, root, roottxt, fpdir, readme = sys.argv[1:]
+pay, lk, bb, xz, fde, unz, ub, out, dualboot, root, roottxt, fpdir, readme, repo = sys.argv[1:]
 files = [(os.path.join(pay, f), f) for f in ("nura-boot.tar", "nura.env")]
 if root:
     files.append((root, "nura-root.img.xz"))
@@ -38,6 +43,14 @@ if root:
         files.append((roottxt, "nura.txt"))
 if readme:
     files.append((readme, "README.txt"))
+if repo:
+    if not os.path.isfile(os.path.join(repo, "aarch64", "APKINDEX.tar.gz")):
+        sys.exit(f"no aarch64/APKINDEX.tar.gz in {repo}")
+    for top, dirs, names in sorted(os.walk(repo)):
+        dirs.sort()
+        for f in sorted(names):
+            src = os.path.join(top, f)
+            files.append((src, "nura-repo/" + os.path.relpath(src, repo)))
 if fpdir:
     for top, dirs, names in sorted(os.walk(fpdir)):
         dirs.sort()
