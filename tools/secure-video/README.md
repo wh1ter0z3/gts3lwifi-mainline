@@ -1,0 +1,23 @@
+# Secure video (Widevine HD): prototypes
+
+Work in progress for content whose licence demands the secure video path
+(docs/widevine.md). The plan: content-protected memory (hyp_assign to the
+CP VMIDs), the Widevine TrustZone app decrypting into it, Venus decoding
+in secure context banks, the display scanning out from its secure bank.
+
+Built out of tree against the kernel package's own tree
+(`make -C <tree> ARCH=arm64 LLVM=1 M=<dir> KBUILD_MODPOST_WARN=1 modules`).
+
+| File | What | Result on the SM-T820 (linux r33) |
+|---|---|---|
+| `scmprobe.c` | hyp_assign of 64 KiB from HLOS to CP_BITSTREAM, CP_PIXEL, CP_NON_PIXEL and back | all accepted (0), stable |
+| `scmprobe2.c` | TZBSP_MEM_PROTECT_VIDEO_VAR with stock's values (0, 0x70800000, 0x1000000, 0x24800000) | -22 with Venus stopped; with Venus running the SoC resets. Its place is right after the firmware starts: `msm8996_res` with these `cp_*` values (mainline's venus_boot then makes the call) boots, and decoding stays bit-exact (90/90 frames against software) |
+| `qcom_cp_heap.c` | dma-buf heaps `qcom,cp-bitstream`, `qcom,cp-pixel`, `qcom,cp-non-pixel`: zeroed chunks, written back from the caches, assigned to the VMID; no CPU mapping; devices map without cache maintenance; back to HLOS, zeroed and freed on release (leaked if TrustZone keeps them) | `cpheap-test.c`: 50 rounds x 3 heaps x 64 KiB, 1 MiB, 12 MiB: no failures, mmap refused, no memory lost |
+
+IOMMU budget: Venus SMMU (d40000) has 42 stream-match registers and 7
+context banks (non-secure 20 SIDs; stock's secure banks 9 + 4 + 9 SIDs:
+42), the display's (d00000) 2 and 2 (non-secure and secure bank).
+
+Next: the Widevine TrustZone app decrypting into a `qcom,cp-bitstream`
+buffer (qseecom's modfd path must map it without cache maintenance), then
+Venus secure context banks.
