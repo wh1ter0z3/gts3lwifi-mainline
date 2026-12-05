@@ -55,6 +55,12 @@ pmOS root has room for all of it and 1 GB more; never shrunk), `gsi.deadman=MIN`
 panel), `gsi.selinux=permissive|enforcing`, and for the Waydroid vendor
 `gsi.compositor=cage|cage-headless` and `gsi.audio=pipewire` (cage and PipeWire from pmOS).
 
+**KernelSU** (root for Android, opt-in): when `<dir>/kernelsu.ko` is there (`/data/.gts3/` with
+`gsi.parts=1`), gsi-init's last step hands PID 1 to `kernelsu/ksu-load`, which loads the module
+(only if `kernelsu.ko.kver` names the running kernel build; symbols resolved from `/proc/kallsyms`,
+as KernelSU's `ksuinit` does) and then starts Android's init. The zips and how to build the
+module: `docs/kernelsu.md` on `main`.
+
 ## Standalone: no pmOS on the tablet
 
 Without `pmos_root_uuid=` (`mkgsiboot.sh ... - out.img`), gsi-init needs nothing from pmOS.

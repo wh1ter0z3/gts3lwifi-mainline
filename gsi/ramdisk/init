@@ -1006,5 +1006,15 @@ if [ "$SELINUX" = permissive ]; then
 fi
 log "starting Android init"
 umount -l /vendor
+# KernelSU (root), only when <dir>/kernelsu.ko is there (/data/.gts3 with
+# gsi.parts=1; delete it to turn KernelSU off). It sets itself up for a boot
+# only when PID 1 loads it, so ksu-load takes this shell's place, resolves
+# the module's symbols from /proc/kallsyms, loads it and goes on with
+# switch_root whatever the outcome.
+if [ -f "$N$SMA$GSI_DIR/kernelsu.ko" ] && [ -x /bin/ksu-load ]; then
+	log "KernelSU: loading"
+	exec /bin/ksu-load -p $N/proc "$N$SMA$GSI_DIR/kernelsu.ko" -- \
+		/bin/busybox switch_root $N /system/bin/init selinux_setup
+fi
 exec switch_root $N /system/bin/init selinux_setup
 fail "switch_root"

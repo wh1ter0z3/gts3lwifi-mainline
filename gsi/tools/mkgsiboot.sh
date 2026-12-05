@@ -13,6 +13,7 @@ MKBOOTIMG=${MKBOOTIMG:-$HOME/Projects/samsung-tab-s3/lk2nd/lk2nd/scripts/mkbooti
 BUSYBOX=${BUSYBOX:-$HERE/ramdisk-bin-busybox}
 DHCPD=${DHCPD:-$HERE/dhcpd/gsi-dhcpd}	# dhcpd/build.sh
 BDADDR=${BDADDR:-$HERE/bdaddr/gts3-bdaddr}	# bdaddr/build.sh
+KSULOAD=${KSULOAD:-$HERE/kernelsu/ksu-load}	# kernelsu/build.sh
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 
 dtc -q -I dtb -O dts -o "$W/board.dts" "$DTB"
@@ -41,7 +42,8 @@ cp "$HERE/ramdisk/init" "$W/rd/init"
 cp "$BUSYBOX" "$W/rd/bin/busybox"
 cp "$DHCPD" "$W/rd/bin/gsi-dhcpd"
 cp "$BDADDR" "$W/rd/bin/gts3-bdaddr"
-chmod 0755 "$W/rd/init" "$W/rd/bin/busybox" "$W/rd/bin/gsi-dhcpd" "$W/rd/bin/gts3-bdaddr"
+cp "$KSULOAD" "$W/rd/bin/ksu-load"
+chmod 0755 "$W/rd/init" "$W/rd/bin/busybox" "$W/rd/bin/gsi-dhcpd" "$W/rd/bin/gts3-bdaddr" "$W/rd/bin/ksu-load"
 (cd "$W/rd" && find . | cpio -o -H newc -R 0:0 --quiet | gzip -9) > "$W/ramdisk"
 
 CMDLINE="console=tty0 clk_ignore_unused pd_ignore_unused msm.separate_gpu_kms=1"
