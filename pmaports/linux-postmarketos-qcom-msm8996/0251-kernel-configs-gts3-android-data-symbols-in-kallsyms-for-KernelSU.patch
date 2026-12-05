@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: psigod <psigod@example.com>
+Date: Sat, 5 Dec 2026 21:00:00 +0530
+Subject: [PATCH] kernel/configs: gts3-android: data symbols in kallsyms for
+ KernelSU
+
+KernelSU, loaded as a module by gsi-init when the user asks for it,
+uses kernel data that no kernel exports (selinux_state, tasklist_lock,
+init_mm, mntns_operations, the sys_enter tracepoint...). Its loader
+resolves the module's symbols from /proc/kallsyms, which has data
+symbols only with KALLSYMS_ALL.
+
+Signed-off-by: psigod <psigod@example.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ kernel/configs/gts3-android.config | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/kernel/configs/gts3-android.config b/kernel/configs/gts3-android.config
+index 771c2e3..afde82f 100644
+--- a/kernel/configs/gts3-android.config
++++ b/kernel/configs/gts3-android.config
+@@ -192,3 +192,8 @@ CONFIG_INET6_IPCOMP=m
+ CONFIG_IPV6_MIP6=m
+ CONFIG_CRYPTO_XCBC=m
+ CONFIG_CRYPTO_CHACHA20POLY1305=m
++
++# KernelSU (root for Android, opt-in): its module uses kernel data that
++# isn't exported (selinux_state, tasklist_lock, init_mm...) and finds it
++# in /proc/kallsyms, which lists data symbols only with this
++CONFIG_KALLSYMS_ALL=y

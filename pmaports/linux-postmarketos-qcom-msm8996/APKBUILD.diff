@@ -9,7 +9,7 @@ index 601fa9f44e..6e8c5503ec 100644
 -pkgver=6.19.5
 -pkgrel=0
 +pkgver=7.3.1
-+pkgrel=32
++pkgrel=33
  pkgdesc="Kernel close to mainline with extra patches for Qualcomm MSM8996 devices"
  arch="aarch64"
  _carch="arm64"
@@ -18,7 +18,7 @@ index 601fa9f44e..6e8c5503ec 100644
  license="GPL-2.0-only"
  options="!strip !check !tracedeps
  	pmb:cross-native
-@@ -28,16 +28,285 @@ makedepends="
+@@ -28,16 +28,286 @@ makedepends="
  "
  
  # Source
@@ -292,6 +292,7 @@ index 601fa9f44e..6e8c5503ec 100644
 +	0248-media-venus-End-the-session-of-an-instance-closed-before-its-buffers.patch
 +	0249-drm-panel-ams968hh01-mDNIe-screen-modes-and-the-downstream-sysfs.patch
 +	0250-drm-panel-ams968hh01-Wait-before-a-quick-power-on-after-power-off.patch
++	0251-kernel-configs-gts3-android-data-symbols-in-kallsyms-for-KernelSU.patch
  "
 -builddir="$srcdir/linux-$_tag"
 +builddir="$srcdir/linux-$pkgver"
@@ -307,7 +308,7 @@ index 601fa9f44e..6e8c5503ec 100644
  }
  
  build() {
-@@ -61,6 +330,271 @@ package() {
+@@ -61,6 +331,272 @@ package() {
  		INSTALL_DTBS_PATH="$pkgdir"/boot/dtbs
  }
  sha512sums="
@@ -580,4 +581,5 @@ index 601fa9f44e..6e8c5503ec 100644
 +819f4856a14ac029767e3e3ec16337e27eabee8d2da8361be5f33d3110c5a79ff33d56b93b6bca1a24a21a6299dd743515f67dc1dc14673f846336ae45b40344  0248-media-venus-End-the-session-of-an-instance-closed-before-its-buffers.patch
 +af3d400aa996e9178cf45cc17fe4ceec227148c743ac4d3c8877103d817fe7744fb7b9a005bc696a53b266a25582ebdba74deb7031f6a5e55127ef7ec847cdbd  0249-drm-panel-ams968hh01-mDNIe-screen-modes-and-the-downstream-sysfs.patch
 +a113efd7ca4f03f0c231b96f7066f3e1695a39c2803408d0a0a67d5777883afbb11b16a957488f8ca4d730bab5f70edf2d145dfbae52e514d6757f8f34c07ac8  0250-drm-panel-ams968hh01-Wait-before-a-quick-power-on-after-power-off.patch
++e6889ef7c0df39a2d6adba95ee6c8468a80239140bbf17d1cf30dd53a261ba18acf9a8fe1adcc04a15306c6476657e10420a1fd3b7f016010995a7131a4408d1  0251-kernel-configs-gts3-android-data-symbols-in-kallsyms-for-KernelSU.patch
  "
