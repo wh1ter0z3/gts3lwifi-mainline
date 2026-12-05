@@ -19,5 +19,9 @@ context banks (non-secure 20 SIDs; stock's secure banks 9 + 4 + 9 SIDs:
 42), the display's (d00000) 2 and 2 (non-secure and secure bank).
 
 Next: the Widevine TrustZone app decrypting into a `qcom,cp-bitstream`
-buffer (qseecom's modfd path must map it without cache maintenance), then
-Venus secure context banks.
+buffer, then Venus secure context banks. qseecom's modfd path (patch 0243)
+maps the buffer through the heap's map_dma_buf (no cache maintenance: fine)
+but takes one contiguous piece only, and the 32-bit Widevine stack's
+command carries 32-bit addresses: the bitstream heap needs contiguous
+buffers below 4 GiB (GFP_DMA32, up to 4 MiB from the page allocator, CMA
+beyond). The probe's 64 KiB came from 0x10fff0000.
