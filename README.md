@@ -139,7 +139,7 @@ Works = tested on hardware. Details and test notes are in `docs/`.
 Besides Android and Nura as zips ([release notes](docs/release-notes-test5.md)):
 kernel r32 and device package r32 for Nura: video decoding after codec
 probes (Firefox plays again), the charging screen like stock (with lk2nd
-patch 0007, not in test 5's lk2nd yet), the battery
+patch 0007), the battery
 percentage at full scaled like Samsung's, the charging status while plugged
 in, the Bluetooth UART clock leak per suspend, fingerprint through fprintd,
 issues #31 and #32. `tools/sleep-diag.sh` measures deep sleep per suspend and

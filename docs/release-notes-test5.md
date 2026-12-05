@@ -43,9 +43,8 @@ zips in one folder and Install the Nura zip. How to install:
   Bluetooth UART clock leak on every suspend, screen modes (mDNIe) in the
   panel driver, the OrangeFox washed-out screen (#31).
 - Device package r32: the charging screen like stock when the charger
-  switches the tablet on (it also needs lk2nd patch 0007, which test 5's
-  lk2nd doesn't have yet:
-  [battery](battery.md#switched-on-by-the-charger-the-charging-screen-like-stock));
+  switches the tablet on, with lk2nd patch 0007
+  ([battery](battery.md#switched-on-by-the-charger-the-charging-screen-like-stock));
   the battery percentage scaled like Samsung's at full; after LineageOS restarts to recovery, a normal start goes back to it
   (#32).
 - **Fingerprint** for the lock screen and sudo (fprintd with the tablet's
@@ -55,6 +54,9 @@ zips in one folder and Install the Nura zip. How to install:
   Smedio 3.6.
 
 **OrangeFox** on kernel r32, in both zips (lk2nd's "orangefox" entry).
+
+**lk2nd** with patch 0007, which tells Nura when the charger switched the
+tablet on (for the charging screen).
 
 ## Files
 
@@ -89,6 +91,8 @@ zips in one folder and Install the Nura zip. How to install:
   "charging", screen mode Adaptive; on its first start the DSPs and the video
   decoder came up once their firmware was copied from the tablet. Android
   from the same layout: enforcing, TrustZone services, LiveDisplay, 5 GHz.
+- lk2nd: the SM-T820's image is byte for byte the one the test board has
+  started from since 2026-11-28 (charging screen, menu, every entry).
 
 ## Not tested yet
 
