@@ -1,0 +1,57 @@
+#!/sbin/sh
+# Galaxy Tab S3: Widevine L1 or L3 for the Android the Android zip
+# (mkandroidzip.sh) or the installer (update-binary) put on the tablet.
+#
+# L1 (the default): the tablet's own Widevine TrustZone app; HD in apps,
+# but content whose licence demands the secure video path (most streaming
+# services' HD) can't play yet, and an app may pick that HD and fail.
+# L3: Widevine's own software CDM in Samsung's HAL; SD in apps, which then
+# don't try the secure path. The HAL falls back to it when it can't load
+# liboemcrypto.so, so L3 binds an empty file over /vendor/lib/widevine/
+# liboemcrypto.so through gsi-init's vendor-bind (<data>/.gts3/vendor-bind,
+# its BIND list); L1 removes it again. Other vendor-bind entries stay.
+#
+# The zip holds a file "mode" with l3 or l1. Install it in OrangeFox on the
+# mainline kernel (lk2nd's "orangefox" entry): it has the layout's
+# partitions in /dev/block/gts3.
+#
+# Arguments (update-binary protocol): <api> <outfd> <zip>
+# Test override: DATA_DEV (Android's data partition)
+OUTFD=$2
+ZIP=$3
+W=/tmp/gts3-widevine
+M=$W/data
+DEV=${DATA_DEV:-/dev/block/gts3/android_data}
+P=lib/widevine/liboemcrypto.so
+
+ui() { echo "ui_print $*" >&"$OUTFD"; echo "ui_print" >&"$OUTFD"; }
+die() { ui "ERROR: $*"; ui "Nothing on the tablet was changed."; cleanup; exit 1; }
+cleanup() { umount "$M" 2> /dev/null; cd /; rm -rf "$W"; }
+
+ui "Galaxy Tab S3: Widevine L1 or L3"
+rm -rf "$W" && mkdir -p "$M" && cd "$W" || die "no room in /tmp"
+unzip -o "$ZIP" mode > /dev/null 2>&1
+MODE=$(cat mode 2> /dev/null)
+case "$MODE" in l1|l3) ;; *) die "this zip has no mode (l1 or l3)" ;; esac
+[ -e "$DEV" ] || die "no Android data partition ($DEV): install the Android zip first"
+mount -t ext4 -o rw,noatime "$DEV" "$M" || die "can't mount Android's data ($DEV)"
+[ -d "$M/.gts3" ] || die "this data partition has no .gts3 folder: not an Android from these zips"
+V=$M/.gts3/vendor-bind
+
+# BIND without our line (other entries kept)
+{ [ -f "$V/BIND" ] && grep -vx "$P" "$V/BIND" || true; } > bind.new
+if [ "$MODE" = l3 ]; then
+	mkdir -p "$V/${P%/*}" && : > "$V/$P" && chmod 0644 "$V/$P" &&
+		echo "$P" >> bind.new && cp bind.new "$V/BIND" || die "can't write $V"
+	ui "Widevine is L3 from the next start: apps play SD."
+	ui "Back to L1: gts3-widevine-l1.zip."
+else
+	rm -f "$V/$P"
+	if [ -s bind.new ]; then cp bind.new "$V/BIND"; else rm -f "$V/BIND"; fi || die "can't write $V"
+	ui "Widevine is L1 (the tablet's TrustZone) from the next start."
+fi
+sync
+ui "Apps keep their Widevine data per level: clear an app's data"
+ui "if it still plays as before."
+cleanup
+exit 0

@@ -1,16 +1,41 @@
 # Widevine DRM
 
-## Status (2026-12-01)
+## Status (2026-12-05)
 
 | Level | Where | State |
 |---|---|---|
-| L1 (hardware) | stock Android, LineageOS 24 (even with an unlocked bootloader / tripped Knox) | works on mainline in a test setup (below): provisioned, L1 license, SD test video decrypted and decoded; not packaged; HD needs the secure video path |
+| L1 (hardware) | Android from the zips (test 5 on), the tablet's own TrustZone app | works: provisioned, L1 licences, Google's test streams decrypted and decoded on the hardware decoder; content whose licence demands the secure video path (most streaming services' HD) fails after its clear intro: mainline has no secure video path yet |
+| L3 (software) | Android from the zips, with `gts3-widevine-l3.zip` | works: provisioned, licensed, Google's SD test stream decrypted and decoded on the hardware decoder (below) |
+| L1 (hardware) | stock Android, LineageOS 24 on Samsung's kernel (even with an unlocked bootloader / tripped Knox) | works |
 | L3 (software) | Waydroid (Android 13) | works: Bitmovin's Widevine demo plays in Android's browser |
 | L3 (software) | Flatpak Firefox on pmOS | works: Bitmovin's Widevine demo plays |
 
 **Nothing from Google is in this repository.** These steps fetch Google's
 files from Google's own servers, under Google's licence, for use on your own
 tablet. The same rule as for Samsung's firmware: never commit or mirror them.
+
+## L1 or L3 in Android from the zips
+
+L1 is the default. As long as content that demands the secure video path
+can't play, an app that sees L1 may pick that HD and fail where L3 would
+have played SD. To make Android report L3, install `gts3-widevine-l3.zip`
+in OrangeFox; `gts3-widevine-l1.zip` switches back. Clear a streaming app's
+data after a switch if it still behaves as before.
+
+How: Samsung's Widevine HAL has Widevine's software CDM built in and falls
+back to it when it can't load `liboemcrypto.so` (its L1 library). The L3 zip
+binds an empty file over `/vendor/lib/widevine/liboemcrypto.so` through
+gsi-init's vendor-bind (`/data/.gts3/vendor-bind/`, one line in its `BIND`
+list); the L1 zip removes that line and the file. The HAL's
+`FORCE_LEVEL3_OEMCRYPTO` environment variable is ignored in this production
+build (tried with a `setenv` on the service).
+
+Tested on the SM-T820 (LineageOS 24 from the microSD card, enforcing):
+`securityLevel L3`, system ID 4445 (the HAL's 2019 Level3 library), Google's
+provisioning server accepts it, an L3 licence from Google's test proxy, and
+the "Tears of Steel" SD test stream (279 encrypted and 288 clear samples)
+decrypted and decoded on `c2.v4l2.avc.decoder`, frames correct. The zips'
+BIND handling keeps other vendor-bind entries.
 
 ## L1 on mainline (2026-12-01)
 
