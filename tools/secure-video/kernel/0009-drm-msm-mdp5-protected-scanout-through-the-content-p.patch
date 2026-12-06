@@ -1,0 +1,385 @@
+From f565d1e439f6da11fe8fadf3a50dd0c65e407fd3 Mon Sep 17 00:00:00 2001
+From: psigod <psigod@example.com>
+Date: Sun, 6 Dec 2026 14:57:30 +0000
+Subject: [PATCH 9/9] drm/msm/mdp5: protected scanout through the
+ content-protection bank
+
+msm8996's display reads content-protected frames (memory of VMID
+CP_PIXEL, from qcom_cp_heap) through its secure context bank, stock's
+smmu_mdp_sec_cb (SID 1), with the pipe fetching in secure mode
+(SSPP_SRC_ADDR_SW_STATUS). A DT child of the MDP, qcom,mdp5-secure-cb, is
+that bank's device; protected framebuffers (all planes CP_PIXEL memory)
+are mapped through it with the DMA API, in one piece, instead of in the
+kms address space, and a plane with one is refused when the bank is
+missing. The gts3lwifi DT gets the bank.
+
+Signed-off-by: psigod <psigod@example.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../dts/qcom/apq8096-samsung-gts3lwifi.dts    |  13 +++
+ drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.c      |  62 +++++++++++
+ drivers/gpu/drm/msm/disp/mdp5/mdp5_plane.c    |  10 +-
+ drivers/gpu/drm/msm/msm_drv.h                 |   1 +
+ drivers/gpu/drm/msm/msm_fb.c                  | 100 ++++++++++++++++++
+ drivers/gpu/drm/msm/msm_kms.h                 |   6 ++
+ 6 files changed, 190 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/apq8096-samsung-gts3lwifi.dts b/arch/arm64/boot/dts/qcom/apq8096-samsung-gts3lwifi.dts
+index ab6bb8664..999f2425d 100644
+--- a/arch/arm64/boot/dts/qcom/apq8096-samsung-gts3lwifi.dts
++++ b/arch/arm64/boot/dts/qcom/apq8096-samsung-gts3lwifi.dts
+@@ -2437,3 +2437,16 @@ &spmi_bus {
+ 	/delete-property/ interrupts;
+ 	interrupts-extended = <&mpm 87 IRQ_TYPE_LEVEL_HIGH>;
+ };
++
++/*
++ * Protected scanout: the display's content-protection bank (stock's
++ * smmu_mdp_sec_cb), VMID CP_PIXEL. The msm driver maps protected
++ * framebuffers through it and fetches them in secure mode.
++ */
++&mdp {
++	mdp-secure {
++		compatible = "qcom,mdp5-secure-cb";
++		iommus = <&mdp_smmu 1>;
++		qcom,secure-vmid = <QCOM_SCM_VMID_CP_PIXEL>;
++	};
++};
+diff --git a/drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.c b/drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.c
+index 7f818453f..4ec58e359 100644
+--- a/drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.c
++++ b/drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.c
+@@ -6,8 +6,10 @@
+  */
+ 
+ #include <linux/delay.h>
++#include <linux/dma-mapping.h>
+ #include <linux/interconnect.h>
+ #include <linux/of_irq.h>
++#include <linux/of_platform.h>
+ 
+ #include <drm/drm_debugfs.h>
+ #include <drm/drm_drv.h>
+@@ -208,6 +210,10 @@ static void mdp5_kms_destroy(struct msm_kms *kms)
+ 		mmu->funcs->detach(mmu);
+ 		drm_gpuvm_put(kms->vm);
+ 	}
++	if (kms->secure_dev) {
++		put_device(kms->secure_dev);
++		kms->secure_dev = NULL;
++	}
+ 
+ 	mdp_kms_destroy(&mdp5_kms->base);
+ 	mdp5_destroy(mdp5_kms);
+@@ -522,6 +528,7 @@ static int mdp5_kms_init(struct drm_device *dev)
+ 	struct mdp5_cfg *config;
+ 	struct msm_kms *kms = priv->kms;
+ 	struct drm_gpuvm *vm;
++	struct device_node *np;
+ 	int i, ret;
+ 
+ 	ret = mdp5_init(to_platform_device(dev->dev), dev);
+@@ -563,6 +570,18 @@ static int mdp5_kms_init(struct drm_device *dev)
+ 
+ 	kms->vm = vm;
+ 
++	/* the content-protection bank, if the DT has it and it's bound */
++	np = of_get_compatible_child(pdev->dev.of_node, "qcom,mdp5-secure-cb");
++	if (np) {
++		struct platform_device *sec = of_find_device_by_node(np);
++
++		of_node_put(np);
++		if (sec && sec->dev.driver)
++			kms->secure_dev = &sec->dev;
++		else if (sec)
++			put_device(&sec->dev);
++	}
++
+ 	pm_runtime_put_sync(&pdev->dev);
+ 
+ 	ret = modeset_init(mdp5_kms);
+@@ -852,6 +871,7 @@ static int mdp5_setup_interconnect(struct mdp5_kms *mdp5_kms,
+ static int mdp5_dev_probe(struct platform_device *pdev)
+ {
+ 	struct mdp5_kms *mdp5_kms;
++	struct device_node *np;
+ 	int ret, irq;
+ 
+ 	DBG("");
+@@ -869,6 +889,13 @@ static int mdp5_dev_probe(struct platform_device *pdev)
+ 
+ 	mdp5_kms->pdev = pdev;
+ 
++	/* the content-protection bank's device (mdp5_secure_cb_driver) */
++	np = of_get_compatible_child(pdev->dev.of_node, "qcom,mdp5-secure-cb");
++	if (np) {
++		of_platform_device_create(np, NULL, &pdev->dev);
++		of_node_put(np);
++	}
++
+ 	spin_lock_init(&mdp5_kms->resource_lock);
+ 
+ 	mdp5_kms->mmio = msm_ioremap(pdev, "mdp_phys");
+@@ -969,9 +996,43 @@ static struct platform_driver mdp5_driver = {
+ 	},
+ };
+ 
++/*
++ * msm8996: the display's content-protection context bank (stock's
++ * smmu_mdp_sec_cb, SID 1, VMID CP_PIXEL). Protected framebuffers are mapped
++ * through it and their pipes fetch in secure mode; a read of protected
++ * memory through the normal bank is a protection fault that resets the SoC.
++ */
++static int mdp5_secure_cb_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	int ret;
++
++	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
++	if (ret)
++		return ret;
++	/* a buffer in one piece of IOVA, as a pipe fetches it */
++	dma_set_max_seg_size(dev, UINT_MAX);
++	dev_info(dev, "content-protection bank for protected scanout\n");
++	return 0;
++}
++
++static const struct of_device_id mdp5_secure_cb_match[] = {
++	{ .compatible = "qcom,mdp5-secure-cb" },
++	{}
++};
++
++static struct platform_driver mdp5_secure_cb_driver = {
++	.probe = mdp5_secure_cb_probe,
++	.driver = {
++		.name = "msm_mdp_secure_cb",
++		.of_match_table = mdp5_secure_cb_match,
++	},
++};
++
+ void __init msm_mdp_register(void)
+ {
+ 	DBG("");
++	platform_driver_register(&mdp5_secure_cb_driver);
+ 	platform_driver_register(&mdp5_driver);
+ }
+ 
+@@ -979,4 +1040,5 @@ void __exit msm_mdp_unregister(void)
+ {
+ 	DBG("");
+ 	platform_driver_unregister(&mdp5_driver);
++	platform_driver_unregister(&mdp5_secure_cb_driver);
+ }
+diff --git a/drivers/gpu/drm/msm/disp/mdp5/mdp5_plane.c b/drivers/gpu/drm/msm/disp/mdp5/mdp5_plane.c
+index cab8e1e6b..92a0d1971 100644
+--- a/drivers/gpu/drm/msm/disp/mdp5/mdp5_plane.c
++++ b/drivers/gpu/drm/msm/disp/mdp5/mdp5_plane.c
+@@ -176,6 +176,11 @@ static int mdp5_plane_atomic_check_with_state(struct drm_crtc_state *crtc_state,
+ 	DBG("%s: check (%d -> %d)", plane->name,
+ 			plane_enabled(old_state), plane_enabled(state));
+ 
++	/* protected framebuffers only through the content-protection bank */
++	if (state->fb && msm_framebuffer_protected(state->fb) &&
++	    !get_kms(plane)->base.base.secure_dev)
++		return -EINVAL;
++
+ 	max_width = config->hw->lm.max_width << 16;
+ 	max_height = config->hw->lm.max_height << 16;
+ 
+@@ -818,8 +823,9 @@ static void mdp5_hwpipe_mode_set(struct mdp5_kms *mdp5_kms,
+ 			COND(has_pe, MDP5_PIPE_SRC_OP_MODE_SW_PIX_EXT_OVERRIDE) |
+ 			MDP5_PIPE_SRC_OP_MODE_BWC(BWC_LOSSLESS));
+ 
+-	/* not using secure mode: */
+-	mdp5_write(mdp5_kms, REG_MDP5_PIPE_SRC_ADDR_SW_STATUS(pipe), 0);
++	/* a protected framebuffer: the pipe fetches through the secure bank */
++	mdp5_write(mdp5_kms, REG_MDP5_PIPE_SRC_ADDR_SW_STATUS(pipe),
++		   msm_framebuffer_protected(fb) ? 0xf : 0);
+ 
+ 	if (hwpipe->caps & MDP_PIPE_CAP_SW_PIX_EXT)
+ 		mdp5_write_pixel_ext(mdp5_kms, pipe, format,
+diff --git a/drivers/gpu/drm/msm/msm_drv.h b/drivers/gpu/drm/msm/msm_drv.h
+index dc131ea3c..86484dd14 100644
+--- a/drivers/gpu/drm/msm/msm_drv.h
++++ b/drivers/gpu/drm/msm/msm_drv.h
+@@ -256,6 +256,7 @@ void msm_gem_prime_unpin(struct drm_gem_object *obj);
+ int msm_framebuffer_prepare(struct drm_framebuffer *fb, bool needs_dirtyfb);
+ void msm_framebuffer_cleanup(struct drm_framebuffer *fb, bool needed_dirtyfb);
+ uint32_t msm_framebuffer_iova(struct drm_framebuffer *fb, int plane);
++bool msm_framebuffer_protected(struct drm_framebuffer *fb);
+ struct drm_gem_object *msm_framebuffer_bo(struct drm_framebuffer *fb, int plane);
+ const struct msm_format *msm_framebuffer_format(struct drm_framebuffer *fb);
+ struct drm_framebuffer *msm_framebuffer_create(struct drm_device *dev,
+diff --git a/drivers/gpu/drm/msm/msm_fb.c b/drivers/gpu/drm/msm/msm_fb.c
+index 60c108d35..cf324f512 100644
+--- a/drivers/gpu/drm/msm/msm_fb.c
++++ b/drivers/gpu/drm/msm/msm_fb.c
+@@ -4,6 +4,10 @@
+  * Author: Rob Clark <robdclark@gmail.com>
+  */
+ 
++#include <linux/dma-buf.h>
++#include <linux/firmware/qcom/qcom_scm.h>
++#include <linux/qcom_cp_heap.h>
++
+ #include <drm/drm_crtc.h>
+ #include <drm/drm_damage_helper.h>
+ #include <drm/drm_fourcc.h>
+@@ -15,6 +19,8 @@
+ #include "msm_kms.h"
+ #include "msm_gem.h"
+ 
++MODULE_IMPORT_NS("DMA_BUF");
++
+ struct msm_framebuffer {
+ 	struct drm_framebuffer base;
+ 	const struct msm_format *format;
+@@ -25,6 +31,14 @@ struct msm_framebuffer {
+ 	/* Framebuffer per-plane address, if pinned, else zero: */
+ 	uint64_t iova[DRM_FORMAT_MAX_PLANES];
+ 	atomic_t prepare_count;
++
++	/*
++	 * Content-protected memory (qcom_cp_heap, CP_PIXEL): scanned out
++	 * through the display's secure bank, never mapped in the kms vm
++	 */
++	bool protected;
++	struct dma_buf_attachment *sec_att[DRM_FORMAT_MAX_PLANES];
++	struct sg_table *sec_sgt[DRM_FORMAT_MAX_PLANES];
+ };
+ #define to_msm_framebuffer(x) container_of(x, struct msm_framebuffer, base)
+ 
+@@ -71,6 +85,69 @@ void msm_framebuffer_describe(struct drm_framebuffer *fb, struct seq_file *m)
+ 
+ /* prepare/pin all the fb's bo's for scanout.
+  */
++static void msm_framebuffer_unmap_secure(struct msm_framebuffer *msm_fb)
++{
++	int i;
++
++	for (i = 0; i < DRM_FORMAT_MAX_PLANES; i++) {
++		if (!msm_fb->sec_att[i])
++			continue;
++		dma_buf_unmap_attachment_unlocked(msm_fb->sec_att[i], msm_fb->sec_sgt[i],
++						  DMA_TO_DEVICE);
++		dma_buf_detach(msm_fb->sec_att[i]->dmabuf, msm_fb->sec_att[i]);
++		msm_fb->sec_att[i] = NULL;
++		msm_fb->sec_sgt[i] = NULL;
++	}
++}
++
++/* each plane's buffer mapped through the secure bank, in one piece */
++static int msm_framebuffer_map_secure(struct msm_framebuffer *msm_fb, struct device *dev)
++{
++	struct drm_framebuffer *fb = &msm_fb->base;
++	int i, j, n = fb->format->num_planes;
++
++	for (i = 0; i < n; i++) {
++		struct dma_buf *dmabuf = fb->obj[i]->import_attach->dmabuf;
++		struct dma_buf_attachment *att;
++		struct sg_table *sgt;
++
++		for (j = 0; j < i; j++)
++			if (fb->obj[j] == fb->obj[i])
++				break;
++		if (j < i) {	/* planes of one buffer */
++			msm_fb->iova[i] = msm_fb->iova[j];
++			continue;
++		}
++		att = dma_buf_attach(dmabuf, dev);
++		if (IS_ERR(att))
++			goto fail_att;
++		sgt = dma_buf_map_attachment_unlocked(att, DMA_TO_DEVICE);
++		if (IS_ERR(sgt)) {
++			dma_buf_detach(dmabuf, att);
++			att = ERR_CAST(sgt);
++			goto fail_att;
++		}
++		msm_fb->sec_att[i] = att;
++		msm_fb->sec_sgt[i] = sgt;
++		if (sgt->nents != 1) {
++			DRM_DEV_ERROR(fb->dev->dev, "protected buffer in %u pieces\n", sgt->nents);
++			msm_framebuffer_unmap_secure(msm_fb);
++			return -EINVAL;
++		}
++		msm_fb->iova[i] = sg_dma_address(sgt->sgl);
++		continue;
++fail_att:
++		msm_framebuffer_unmap_secure(msm_fb);
++		return PTR_ERR(att);
++	}
++	return 0;
++}
++
++bool msm_framebuffer_protected(struct drm_framebuffer *fb)
++{
++	return to_msm_framebuffer(fb)->protected;
++}
++
+ int msm_framebuffer_prepare(struct drm_framebuffer *fb, bool needs_dirtyfb)
+ {
+ 	struct msm_drm_private *priv = fb->dev->dev_private;
+@@ -84,6 +161,12 @@ int msm_framebuffer_prepare(struct drm_framebuffer *fb, bool needs_dirtyfb)
+ 	if (atomic_inc_return(&msm_fb->prepare_count) > 1)
+ 		return 0;
+ 
++	if (msm_fb->protected) {
++		if (!priv->kms->secure_dev)
++			return -EPERM;
++		return msm_framebuffer_map_secure(msm_fb, priv->kms->secure_dev);
++	}
++
+ 	for (i = 0; i < n; i++) {
+ 		msm_gem_vma_get(fb->obj[i]);
+ 		ret = msm_gem_get_and_pin_iova(fb->obj[i], vm, &msm_fb->iova[i]);
+@@ -111,6 +194,11 @@ void msm_framebuffer_cleanup(struct drm_framebuffer *fb, bool needed_dirtyfb)
+ 
+ 	memset(msm_fb->iova, 0, sizeof(msm_fb->iova));
+ 
++	if (msm_fb->protected) {
++		msm_framebuffer_unmap_secure(msm_fb);
++		return;
++	}
++
+ 	for (i = 0; i < n; i++) {
+ 		msm_gem_unpin_iova(fb->obj[i], vm);
+ 		msm_gem_vma_put(fb->obj[i]);
+@@ -197,6 +285,18 @@ msm_framebuffer_init(struct drm_device *dev, const struct drm_format_info *info,
+ 		msm_fb->base.obj[i] = bos[i];
+ 	}
+ 
++	/* all of it content-protected memory for the display's VMID, or none */
++	for (i = 0; i < n; i++) {
++		bool p = drm_gem_is_imported(bos[i]) &&
++			 qcom_cp_heap_vmid(bos[i]->import_attach->dmabuf) == QCOM_SCM_VMID_CP_PIXEL;
++
++		if (i && p != msm_fb->protected) {
++			ret = UERR(EINVAL, dev, "protected and normal planes in one framebuffer");
++			goto fail;
++		}
++		msm_fb->protected = p;
++	}
++
+ 	drm_helper_mode_fill_fb_struct(dev, fb, info, mode_cmd);
+ 
+ 	ret = drm_framebuffer_init(dev, fb, &msm_framebuffer_funcs);
+diff --git a/drivers/gpu/drm/msm/msm_kms.h b/drivers/gpu/drm/msm/msm_kms.h
+index f25b31e50..86eca5c0f 100644
+--- a/drivers/gpu/drm/msm/msm_kms.h
++++ b/drivers/gpu/drm/msm/msm_kms.h
+@@ -155,6 +155,12 @@ struct msm_kms {
+ 	/* mapper-id used to request GEM buffer mapped for scanout: */
+ 	struct drm_gpuvm *vm;
+ 
++	/*
++	 * mdp5 on msm8996: the display's content-protection bank (VMID
++	 * CP_PIXEL), through which protected framebuffers are scanned out
++	 */
++	struct device *secure_dev;
++
+ 	/* disp snapshot support */
+ 	struct kthread_worker *dump_worker;
+ 	struct kthread_work dump_work;
+-- 
+2.56.1
+

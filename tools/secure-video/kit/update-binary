@@ -1,0 +1,137 @@
+#!/sbin/sh
+# Galaxy Tab S3: secure video test kit (tools/secure-video/README.md) for the
+# Android the Android zip (mkandroidzip.sh) or the installer (update-binary)
+# put on the tablet: the open vendor with a GSI. Widevine content that needs
+# a secure decoder (most streaming services' HD) decoded by Venus in a secure
+# session and shown through the display's secure bank.
+#
+# install: Android's kernel and device tree (/gts3/android on the boot
+# partition: OrangeFox shares the kernel), the msm and Venus modules and the
+# vendor files the kit lists (written in place: their SELinux labels and
+# modes stay), and in the vendor's build.prop the Codec2 pool mask, the
+# secure heap and the tablet's own model (samsung, SM-T820 or SM-T825).
+# Everything replaced is kept first in /gts3/android/sv-backup (from the
+# first install only), and "revert" (gts3-secure-video-revert.zip) puts it
+# back. Files the vendor hasn't got (Widevine L1 not set up) are left out.
+#
+# The zip holds a file "mode" (install or revert), and for install kernel/
+# (Image.gz, dtb/) and vendor/ (the files, under their paths in /vendor).
+# Install it in OrangeFox on the mainline kernel (lk2nd's "orangefox" entry):
+# it has the layout's partitions in /dev/block/gts3.
+#
+# Arguments (update-binary protocol): <api> <outfd> <zip>
+# Test overrides: BOOT_DEV, VENDOR_DEV, MODEL
+OUTFD=$2
+ZIP=$3
+W=/tmp/gts3-secure-video
+B=$W/boot
+V=$W/vendor
+BOOT_DEV=${BOOT_DEV:-/dev/block/gts3/gts3_boot}
+VENDOR_DEV=${VENDOR_DEV:-/dev/block/gts3/android_vendor}
+KEEP=android/sv-backup
+
+ui() { echo "ui_print $*" >&"$OUTFD"; echo "ui_print" >&"$OUTFD"; }
+die() { ui "ERROR: $*"; ui "$CHANGED"; cleanup; exit 1; }
+cleanup() { umount "$V" 2> /dev/null; umount "$B" 2> /dev/null; cd /; rm -rf "$W"; }
+CHANGED="Nothing on the tablet was changed."
+
+# <src> <dst>: the contents only, into the existing file (label, owner, mode stay)
+put() { cat "$1" > "$2"; }
+
+ui "Galaxy Tab S3: secure video test kit"
+rm -rf "$W" && mkdir -p "$B" "$V" && cd "$W" || die "no room in /tmp"
+unzip -o -q "$ZIP" -x 'META-INF/*' > /dev/null 2>&1
+MODE=$(cat mode 2> /dev/null)
+case "$MODE" in install|revert) ;; *) die "this zip has no mode (install or revert)" ;; esac
+
+if [ -z "${MODEL:-}" ]; then
+	case "$(tr '\0' ' ' < /proc/device-tree/compatible 2> /dev/null)" in
+	*samsung,gts3lwifi*) MODEL=gts3lwifi ;;
+	*samsung,gts3llte*) MODEL=gts3llte ;;
+	esac
+fi
+case "$MODEL" in
+gts3lwifi) DTB=apq8096-samsung-gts3lwifi.dtb SM=SM-T820 ;;
+gts3llte) DTB=msm8996-samsung-gts3llte.dtb SM=SM-T825 ;;
+*) die "start OrangeFox from lk2nd's \"orangefox\" entry (the mainline kernel): no model found" ;;
+esac
+
+[ -e "$BOOT_DEV" ] && [ -e "$VENDOR_DEV" ] || die "no boot or vendor partition in /dev/block/gts3: install the Android zip first"
+mount -o rw,noatime "$BOOT_DEV" "$B" || die "can't mount the boot partition"
+[ -s "$B/gts3/android/Image.gz" ] && [ -s "$B/gts3/android/gts3.dtb" ] || die "no Android kernel in /gts3/android: not an Android from these zips"
+mount -t ext4 -o rw,noatime "$VENDOR_DEV" "$V" || die "can't mount the vendor partition"
+[ -s "$V/build.prop" ] && [ -d "$V/lib/modules" ] || die "this vendor partition isn't the open vendor"
+K=$B/gts3/$KEEP
+
+if [ "$MODE" = revert ]; then
+	[ -d "$K" ] || die "nothing to revert: no backup in /gts3/$KEEP"
+	CHANGED="Partly reverted: install this zip again."
+	for f in Image.gz gts3.dtb; do
+		[ -f "$K/$f" ] && { cp "$K/$f" "$B/gts3/android/$f.svnew" && mv "$B/gts3/android/$f.svnew" "$B/gts3/android/$f" || die "can't put back $f"; }
+	done
+	(cd "$K/vendor" && find . -type f) | while read -r f; do
+		put "$K/vendor/$f" "$V/$f" || exit 1
+	done || die "can't put back the vendor files"
+	sync
+	rm -rf "$K"
+	sync
+	ui "Back to the kernel and vendor from before the kit."
+	cleanup
+	exit 0
+fi
+
+# install: everything there first, then the backup, then the files
+[ -s "kernel/Image.gz" ] && [ -s "kernel/dtb/$DTB" ] && [ -d vendor ] || die "this zip has no kernel or vendor files"
+(cd vendor && find . -type f) > files
+while read -r f; do
+	case "$f" in
+	./lib/modules/*|./lib*/libv4l2_codec2_*|./lib*/libminigbm_gralloc*|./etc/media_codecs_v4l2_c2.xml|./etc/selinux/*)
+		[ -f "$V/$f" ] || die "the vendor has no ${f#./}: not the vendor this kit is for" ;;
+	esac
+done < files
+if [ ! -d "$K" ]; then
+	mkdir -p "$K/vendor" && cp "$B/gts3/android/Image.gz" "$B/gts3/android/gts3.dtb" "$K/" &&
+		cp -p "$V/build.prop" "$K/vendor/build.prop" || die "can't keep the old files (is the boot partition full?)"
+	while read -r f; do
+		[ -f "$V/$f" ] || continue
+		mkdir -p "$K/vendor/${f%/*}" && cp -p "$V/$f" "$K/vendor/$f" || die "can't keep ${f#./}"
+	done < files
+	sync
+fi
+
+CHANGED="Partly installed: install this zip again, or gts3-secure-video-revert.zip."
+cp kernel/Image.gz "$B/gts3/android/Image.gz.svnew" && mv "$B/gts3/android/Image.gz.svnew" "$B/gts3/android/Image.gz" &&
+	cp "kernel/dtb/$DTB" "$B/gts3/android/gts3.dtb.svnew" && mv "$B/gts3/android/gts3.dtb.svnew" "$B/gts3/android/gts3.dtb" ||
+	die "can't write the kernel"
+SKIP=
+while read -r f; do
+	if [ -f "$V/$f" ]; then
+		put "vendor/$f" "$V/$f" || die "can't write ${f#./}"
+	else
+		SKIP="$SKIP ${f##*/}"
+	fi
+done < files
+
+# build.prop: the lines, the file written in place
+P=$V/build.prop
+sed -e '/^debug\.stagefright\.c2-poolmask=/d' -e '/^ro\.vendor\.v4l2_codec2\.secure_heap=/d' \
+	-e '/^ro\.product\.vendor\.brand=/d' -e '/^ro\.product\.vendor\.device=/d' \
+	-e '/^ro\.product\.vendor\.manufacturer=/d' -e '/^ro\.product\.vendor\.model=/d' \
+	-e '/^ro\.product\.vendor\.name=/d' -e '/^ro\.product\.property_source_order=/d' "$P" > prop.new &&
+	cat >> prop.new <<EOF &&
+debug.stagefright.c2-poolmask=0x660000
+ro.vendor.v4l2_codec2.secure_heap=qcom,cp-bitstream
+ro.product.vendor.brand=samsung
+ro.product.vendor.manufacturer=samsung
+ro.product.vendor.device=$MODEL
+ro.product.vendor.name=${MODEL}xx
+ro.product.vendor.model=$SM
+ro.product.property_source_order=vendor,odm,product,system_ext,system
+EOF
+	cat prop.new > "$P" || die "can't write build.prop"
+sync
+ui "Installed for the $SM. Start Android from lk2nd."
+[ -z "$SKIP" ] || ui "Left out (the vendor hasn't got them, Widevine L1 not set up?):$SKIP"
+ui "Back: gts3-secure-video-revert.zip."
+cleanup
+exit 0

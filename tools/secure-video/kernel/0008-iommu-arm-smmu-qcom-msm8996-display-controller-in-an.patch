@@ -1,0 +1,47 @@
+From 1bf526e5f822e765a698c3d0ae51700b3df83157 Mon Sep 17 00:00:00 2001
+From: psigod <psigod@example.com>
+Date: Sun, 6 Dec 2026 14:57:30 +0000
+Subject: [PATCH 8/9] iommu/arm-smmu-qcom: msm8996 display controller in an
+ identity domain
+
+The display's SMMU has two context banks, for the msm driver's own domain
+and the content-protection bank (protected scanout). A DMA default domain
+for the display controller holds one of them unused once msm attaches its
+domain, and the second bank's attach failed (-ENOSPC). An identity default
+domain is a bypass stream-to-context entry and takes no bank.
+
+Signed-off-by: psigod <psigod@example.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c b/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c
+index 93afd18c7..d501f0f91 100644
+--- a/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c
++++ b/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c
+@@ -907,8 +907,21 @@ static int qcom_msm8996_init_context(struct arm_smmu_domain *smmu_domain,
+ 	return 0;
+ }
+ 
++/*
++ * The display's SMMU has two context banks: the msm driver's own domain
++ * and the content-protection bank (protected scanout). A DMA default domain
++ * for the display controller would hold one of them unused, so it gets an
++ * identity one (a bypass stream-to-context entry, no bank).
++ */
++static int qcom_msm8996_def_domain_type(struct device *dev)
++{
++	return of_device_is_compatible(dev->of_node, "qcom,msm8996-mdp5") ?
++	       IOMMU_DOMAIN_IDENTITY : 0;
++}
++
+ static const struct arm_smmu_impl qcom_msm8996_impl = {
+ 	.init_context = qcom_msm8996_init_context,
++	.def_domain_type = qcom_msm8996_def_domain_type,
+ };
+ 
+ /*
+-- 
+2.56.1
+
