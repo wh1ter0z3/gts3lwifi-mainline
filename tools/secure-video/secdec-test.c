@@ -43,12 +43,24 @@ static int xioctl(int fd, unsigned long req, void *arg)
 
 #define CHECK(x) do { if ((x) < 0) { fprintf(stderr, "%s:%d %s: %s\n", __FILE__, __LINE__, #x, strerror(errno)); exit(1); } } while (0)
 
+#define CID_CODEC_CONFIG (V4L2_CID_CODEC_BASE | 0x2001)
+
 static void q_buf(unsigned int type, unsigned int idx, int fd, unsigned int used, unsigned int len)
 {
 	struct v4l2_plane pl = { .bytesused = used, .length = len, .m.fd = fd };
 	struct v4l2_buffer b = { .type = type, .memory = V4L2_MEMORY_DMABUF, .index = idx,
 				 .m.planes = &pl, .length = 1 };
 	CHECK(xioctl(vfd, VIDIOC_QBUF, &b));
+}
+
+/* an input buffer; parameter sets flagged first */
+static void qin(unsigned int idx, int fd, unsigned int used, int codec_config)
+{
+	if (codec_config) {
+		struct v4l2_control c = { .id = CID_CODEC_CONFIG, .value = 1 };
+		CHECK(xioctl(vfd, VIDIOC_S_CTRL, &c));
+	}
+	q_buf(V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE, idx, fd, used, IN_SIZE);
 }
 
 static int dq_buf(unsigned int type, unsigned int *idx, unsigned int *flags)
@@ -68,10 +80,11 @@ int main(int argc, char **argv)
 {
 	const char *dev = argc > 4 ? argv[4] : NULL;
 	int nframes, i, sfd, hfd, ofd, nau = 0;
-	unsigned char *s, *aus[512];
+	unsigned char *s, *aus[512], csd[512] = { 0 };
 	size_t aul[512];
 	struct stat st;
 
+	setvbuf(stdout, NULL, _IONBF, 0);
 	if (argc < 4) {
 		fprintf(stderr, "usage: secdec-test <stream.h264> <frames> <out.yuv> [/dev/videoN]\n");
 		return 1;
@@ -93,6 +106,47 @@ int main(int argc, char **argv)
 		}
 	aul[nau - 1] = s + st.st_size - aus[nau - 1];
 	printf("%d access units\n", nau);
+
+	/*
+	 * CSDSPLIT=1: like Android's codecs, the parameter sets of the first
+	 * access unit go first, each in a buffer of its own flagged as codec
+	 * config (Venus's "Next Input Is Codec Config"), then the rest of it.
+	 */
+	if (getenv("CSDSPLIT")) {
+		unsigned char *a = aus[0], *rest = malloc(aul[0]);
+		size_t n = aul[0], rl = 0, i = 0;
+		unsigned char *sets[2]; size_t setl[2]; int ns = 0;
+		while (i < n) {
+			/* this NAL: its start code (3 or 4 bytes) up to the next one */
+			size_t h = i + (a[i + 2] == 1 ? 3 : 4), j = h;
+			while (j + 2 < n && !(!a[j] && !a[j + 1] && a[j + 2] == 1))
+				j++;
+			if (j + 2 >= n)
+				j = n;
+			else if (j > h && !a[j - 1])
+				j--;	/* a 4-byte start code's leading zero */
+			int t = a[h] & 0x1f;
+			if ((t == 7 || t == 8) && ns < 2) {
+				sets[ns] = a + i; setl[ns++] = j - i;
+			} else {
+				memcpy(rest + rl, a + i, j - i); rl += j - i;
+			}
+			i = j;
+		}
+		/* CSDSPLIT=2: both parameter sets in one flagged buffer */
+		if (ns == 2 && !strcmp(getenv("CSDSPLIT"), "2")) {
+			unsigned char *j = malloc(setl[0] + setl[1]);
+			memcpy(j, sets[0], setl[0]); memcpy(j + setl[0], sets[1], setl[1]);
+			sets[0] = j; setl[0] += setl[1]; setl[1] = 0; ns = 1;
+		}
+		memmove(aus + ns, aus, nau * sizeof(*aus));
+		memmove(aul + ns, aul, nau * sizeof(*aul));
+		for (int k = 0; k < ns; k++) { aus[k] = sets[k]; aul[k] = setl[k]; csd[k] = 1; }
+		aus[ns] = rest; aul[ns] = rl;
+		nau += ns;
+		printf("CSDSPLIT: %d parameter set buffers (%zu, %zu bytes), first picture %zu bytes\n",
+		       ns, setl[0], ns > 1 ? setl[1] : 0, rl);
+	}
 
 	/* the decoder */
 	if (!dev) {
@@ -176,7 +230,7 @@ int main(int argc, char **argv)
 	CHECK(xioctl(vfd, VIDIOC_STREAMON, &type));
 	int next = 0, inq = 0;
 	for (; next < nin && next < 4; next++, inq++)
-		q_buf(V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE, next, infd[next], aul[next], IN_SIZE);
+		qin(next, infd[next], aul[next], csd[next]);
 
 	/* wait for the source change, then the protected frame buffers */
 	struct pollfd pf = { .fd = vfd, .events = POLLPRI | POLLIN | POLLOUT };
@@ -191,7 +245,7 @@ int main(int argc, char **argv)
 		while (!dq_buf(V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE, &idx, NULL)) {
 			inq--;
 			if (next < nau) {
-				q_buf(V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE, idx, infd[next], aul[next], IN_SIZE);
+				qin(idx, infd[next], aul[next], csd[next]);
 				next++, inq++;
 			}
 		}
@@ -230,7 +284,7 @@ int main(int argc, char **argv)
 		while (!dq_buf(V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE, &idx, NULL)) {
 			inq--;
 			if (next < nau) {
-				q_buf(V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE, idx, infd[next], aul[next], IN_SIZE);
+				qin(idx, infd[next], aul[next], csd[next]);
 				next++, inq++;
 			}
 		}

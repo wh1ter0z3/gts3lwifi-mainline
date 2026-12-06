@@ -22,7 +22,17 @@ IOMMU budget: Venus SMMU (d40000) has 42 stream-match registers and 7
 context banks (non-secure 20 SIDs; stock's secure banks 9 + 4 + 9 SIDs:
 42), the display's (d00000) 2 and 2 (non-secure and secure bank).
 
-Gate 3 passed (2026-12-06). Next: gate 4, the display scanning out
+Gate 3 passed (2026-12-06). Gate 5 (Android) works on the decode side
+(2026-12-06): Widevine L1 content that demands a secure decoder
+(HW_SECURE_DECODE, HW_SECURE_ALL) plays on `c2.v4l2.avc.decoder.secure` with
+LineageOS 24, 24 fps, nothing dropped; the Android side is in the device tree
+(branch secure-video). Kernel patches 0005 and 0006 keep protected memory
+away from the GPU, the display and swiotlb bounce buffers (each a SoC reset).
+Venus only starts a session from parameter sets inside the picture's buffer
+(`secdec-test` `CSDSPLIT=1`, flagged buffers of their own, fails in normal
+sessions too), so the DRM HAL puts them there for secure ones. Tearing down a
+secure session that never started (input still queued) reset the SoC three
+times: to look at. Next: gate 4, the display scanning out
 protected frames (the MDP's secure bank, VMID CP_PIXEL, secure pipes):
 needs a screen. Then the Android side (secure codec names, protected
 buffers in gralloc and the composer).

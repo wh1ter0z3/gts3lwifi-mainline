@@ -1,0 +1,52 @@
+From 6c4220fbf00cc31de4ef05be578e93233ac160e8 Mon Sep 17 00:00:00 2001
+From: psigod <psigod@example.com>
+Date: Sun, 6 Dec 2026 10:31:15 +0000
+Subject: [PATCH 5/6] drm/msm: never map content-protected memory for the GPU
+ or display
+
+The GPU and the display controller read through non-secure context banks;
+a read of memory assigned to a content-protection VMID is a protection
+fault that resets the SoC. Refuse to map an imported dma-buf from the
+qcom content-protection heaps into any msm address space: a compositor
+then draws such a buffer itself, and without protected GPU contexts that
+comes out black.
+
+Signed-off-by: psigod <psigod@example.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/msm/msm_gem_vma.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/msm_gem_vma.c b/drivers/gpu/drm/msm/msm_gem_vma.c
+index 1badec3ca..68aa8fd37 100644
+--- a/drivers/gpu/drm/msm/msm_gem_vma.c
++++ b/drivers/gpu/drm/msm/msm_gem_vma.c
+@@ -7,6 +7,7 @@
+ #include "drm/drm_file.h"
+ #include "drm/msm_drm.h"
+ #include "linux/file.h"
++#include "linux/qcom_cp_heap.h"
+ #include "linux/sync_file.h"
+ 
+ #include "msm_drv.h"
+@@ -308,6 +309,17 @@ msm_gem_vma_map(struct drm_gpuva *vma, int prot, struct sg_table *sgt)
+ 	if (msm_vma->mapped)
+ 		return 0;
+ 
++	/*
++	 * Content-protected memory (qcom_cp_heap): the GPU and the display
++	 * read through non-secure context banks, and their reads of it are a
++	 * protection fault that resets the SoC. A compositor falls back to
++	 * drawing such a buffer itself, which it doesn't (protected layers
++	 * come out black).
++	 */
++	if (vma->gem.obj && drm_gem_is_imported(vma->gem.obj) &&
++	    qcom_cp_heap_vmid(vma->gem.obj->import_attach->dmabuf))
++		return -EPERM;
++
+ 	msm_vma->mapped = true;
+ 
+ 	/*
+-- 
+2.56.1
+

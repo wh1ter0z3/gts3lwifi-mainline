@@ -1,0 +1,79 @@
+From d96f13648ff097895dccfaf19e79bdcf23ee175f Mon Sep 17 00:00:00 2001
+From: psigod <psigod@example.com>
+Date: Sun, 6 Dec 2026 10:31:15 +0000
+Subject: [PATCH 6/6] dma-buf: heaps: qcom_cp: no swiotlb bounce of protected
+ memory
+
+A device without an IOMMU maps through dma-direct, which copies through a
+swiotlb bounce buffer when the memory is beyond its reach: the CPU would
+read protected memory and the SoC resets. Such a device (qseecom's modfd
+for the Widevine app) gets a buffer only where no bounce can happen.
+
+Signed-off-by: psigod <psigod@example.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/dma-buf/heaps/qcom_cp_heap.c | 29 ++++++++++++++++++++++++++++
+ 1 file changed, 29 insertions(+)
+
+diff --git a/drivers/dma-buf/heaps/qcom_cp_heap.c b/drivers/dma-buf/heaps/qcom_cp_heap.c
+index 86fa62943..69a6d88c0 100644
+--- a/drivers/dma-buf/heaps/qcom_cp_heap.c
++++ b/drivers/dma-buf/heaps/qcom_cp_heap.c
+@@ -24,6 +24,7 @@
+  * compared with a reference. Never for protected content.
+  */
+ #include <linux/dma-buf.h>
++#include <linux/dma-direct.h>
+ #include <linux/dma-heap.h>
+ #include <linux/dma-mapping.h>
+ #include <linux/err.h>
+@@ -37,6 +38,7 @@
+ #include <linux/platform_device.h>
+ #include <linux/scatterlist.h>
+ #include <linux/slab.h>
++#include <linux/swiotlb.h>
+ #include <linux/uaccess.h>
+ #include <linux/qcom_cp_heap.h>
+ 
+@@ -192,11 +194,38 @@ static void cp_detach(struct dma_buf *dmabuf, struct dma_buf_attachment *att)
+ 	kfree(a);
+ }
+ 
++/*
++ * A device without an IOMMU maps through dma-direct, which copies through
++ * a swiotlb bounce buffer when the memory is beyond its reach: the CPU
++ * would read protected memory, a protection fault that resets the SoC.
++ * Such a device (qseecom's modfd for the Widevine app) gets the buffer
++ * only where no bounce can happen.
++ */
++static bool cp_direct_ok(struct device *dev, struct sg_table *sgt)
++{
++	u64 limit = min_not_zero(dev->dma_mask ? *dev->dma_mask : 0, dev->bus_dma_limit);
++	struct scatterlist *sg;
++	unsigned int i;
++
++	if (device_iommu_mapped(dev))
++		return true;
++	if (!limit || is_swiotlb_force_bounce(dev))
++		return false;
++	for_each_sgtable_sg(sgt, sg, i)
++		if (phys_to_dma(dev, sg_phys(sg)) + sg->length - 1 > limit)
++			return false;
++	return true;
++}
++
+ static struct sg_table *cp_map(struct dma_buf_attachment *att, enum dma_data_direction dir)
+ {
+ 	struct cp_attachment *a = att->priv;
+ 	int ret;
+ 
++	if (!cp_direct_ok(att->dev, &a->sgt)) {
++		dev_err_ratelimited(att->dev, "qcom_cp_heap: protected memory out of this device's reach\n");
++		return ERR_PTR(-EPERM);
++	}
+ 	/* no cache maintenance: the CPU may not touch the memory */
+ 	ret = dma_map_sgtable(att->dev, &a->sgt, dir, DMA_ATTR_SKIP_CPU_SYNC);
+ 	return ret ? ERR_PTR(ret) : &a->sgt;
+-- 
+2.56.1
+
