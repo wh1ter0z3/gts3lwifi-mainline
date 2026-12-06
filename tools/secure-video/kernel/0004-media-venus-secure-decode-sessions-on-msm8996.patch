@@ -1,0 +1,635 @@
+From 960b3f7bd8eff50b9f3168b560682cab453e272f Mon Sep 17 00:00:00 2001
+From: psigod <psigod@example.com>
+Date: Sun, 6 Dec 2026 06:59:24 +0000
+Subject: [PATCH 4/4] media: venus: secure decode sessions on msm8996
+
+A custom control, Secure Session, puts a decoder instance in
+content-protection mode: input buffers go through the secure bitstream
+bank and frame buffers through the secure pixel bank, DMABUF only, and
+internal buffers come from the content-protection heaps by type, as
+the downstream driver does (msm_smem.c). The firmware infers secure
+from the addresses: msm8996_res gets the stock content-protection
+layout (TZBSP_MEM_PROTECT_VIDEO_VAR at boot), and RESTORE_THRESHOLD is
+sent after the resources are loaded.
+
+A secure session's EOS buffer is protected bitstream memory: the core's
+fails the session (HFI_ERR_SESSION_FATAL). Buffers that aren't protected
+memory for the right VMID are refused at QBUF: the firmware's writes to
+them are a protection fault that resets the SoC.
+
+Signed-off-by: psigod <psigod@example.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/media/platform/qcom/venus/core.c      | 103 +++++++++-
+ drivers/media/platform/qcom/venus/core.h      |   8 +
+ drivers/media/platform/qcom/venus/helpers.c   | 183 ++++++++++++++++--
+ drivers/media/platform/qcom/venus/helpers.h   |   2 +
+ drivers/media/platform/qcom/venus/vdec.c      |  21 +-
+ .../media/platform/qcom/venus/vdec_ctrls.c    |  53 ++++-
+ 6 files changed, 349 insertions(+), 21 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/venus/core.c b/drivers/media/platform/qcom/venus/core.c
+index 9a47c88f9..4b161e365 100644
+--- a/drivers/media/platform/qcom/venus/core.c
++++ b/drivers/media/platform/qcom/venus/core.c
+@@ -13,6 +13,7 @@
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/of_platform.h>
++#include <linux/firmware/qcom/qcom_scm.h>
+ #include <linux/platform_device.h>
+ #include <linux/slab.h>
+ #include <linux/types.h>
+@@ -779,6 +780,14 @@ static const struct venus_resources msm8996_res = {
+ 	.vmem_addr = 0,
+ 	.dma_mask = 0xddc00000 - 1,
+ 	.fwname = "qcom/venus-4.2/venus.mbn",
++	/*
++	 * TrustZone's content-protection layout for the firmware, as stock's
++	 * msm8996-vidc.dtsi: venus_ns from 0x70800000, sec_non_pixel's pool
++	 */
++	.cp_start = 0,
++	.cp_size = 0x70800000,
++	.cp_nonpixel_start = 0x01000000,
++	.cp_nonpixel_size = 0x24800000,
+ };
+ 
+ static const struct freq_tbl msm8998_freq_table[] = {
+@@ -1204,6 +1213,83 @@ static const struct of_device_id venus_dt_match[] = {
+ };
+ MODULE_DEVICE_TABLE(of, venus_dt_match);
+ 
++/*
++ * The video firmware's content-protection banks (qcom,venus-secure-cb):
++ * devices of their own behind the IOMMU, whose page tables the SMMU driver
++ * shares with their VMID (qcom,secure-vmid). Each keeps its addresses in
++ * stock's window for that bank (msm8996-vidc.dtsi virtual-addr-pool): the
++ * firmware tells a secure buffer by its address.
++ */
++static const struct {
++	unsigned int vmid;
++	u64 start, last;
++} venus_cp_windows[] = {
++	{ QCOM_SCM_VMID_CP_BITSTREAM, 0x4b000000, 0x707fffff },
++	{ QCOM_SCM_VMID_CP_PIXEL, 0x25800000, 0x4affffff },
++	{ QCOM_SCM_VMID_CP_NON_PIXEL, 0x01000000, 0x257fffff },
++};
++
++struct device *venus_secure_dev(struct venus_core *core, unsigned int vmid)
++{
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(venus_cp_windows); i++)
++		if (venus_cp_windows[i].vmid == vmid)
++			return core->sec_dev[i];
++	return NULL;
++}
++EXPORT_SYMBOL_GPL(venus_secure_dev);
++
++static int venus_secure_cb_probe(struct platform_device *pdev)
++{
++	struct venus_core *core = dev_get_drvdata(pdev->dev.parent);
++	struct device *dev = &pdev->dev;
++	unsigned int i;
++	u32 vmid;
++	int ret;
++
++	if (!core)
++		return -EPROBE_DEFER;
++	if (of_property_read_u32(dev->of_node, "qcom,secure-vmid", &vmid))
++		return -EINVAL;
++	for (i = 0; i < ARRAY_SIZE(venus_cp_windows); i++) {
++		if (venus_cp_windows[i].vmid != vmid)
++			continue;
++		ret = dma_set_mask_and_coherent(dev, venus_cp_windows[i].last);
++		if (ret)
++			return ret;
++		core->sec_dev[i] = dev;
++		dev_info(dev, "content-protection bank, VMID %u, addresses %#llx-%#llx\n", vmid,
++			 venus_cp_windows[i].start, venus_cp_windows[i].last);
++		return 0;
++	}
++	return -EINVAL;
++}
++
++static void venus_secure_cb_remove(struct platform_device *pdev)
++{
++	struct venus_core *core = dev_get_drvdata(pdev->dev.parent);
++	unsigned int i;
++
++	for (i = 0; core && i < ARRAY_SIZE(core->sec_dev); i++)
++		if (core->sec_dev[i] == &pdev->dev)
++			core->sec_dev[i] = NULL;
++}
++
++static const struct of_device_id venus_secure_cb_match[] = {
++	{ .compatible = "qcom,venus-secure-cb" },
++	{ }
++};
++
++static struct platform_driver venus_secure_cb_driver = {
++	.probe = venus_secure_cb_probe,
++	.remove = venus_secure_cb_remove,
++	.driver = {
++		.name = "venus-secure-cb",
++		.of_match_table = venus_secure_cb_match,
++	},
++};
++
+ static struct platform_driver qcom_venus_driver = {
+ 	.probe = venus_probe,
+ 	.remove = venus_remove,
+@@ -1214,7 +1300,22 @@ static struct platform_driver qcom_venus_driver = {
+ 	},
+ 	.shutdown = venus_core_shutdown,
+ };
+-module_platform_driver(qcom_venus_driver);
++static struct platform_driver * const venus_drivers[] = {
++	&qcom_venus_driver,
++	&venus_secure_cb_driver,
++};
++
++static int __init venus_init(void)
++{
++	return platform_register_drivers(venus_drivers, ARRAY_SIZE(venus_drivers));
++}
++module_init(venus_init);
++
++static void __exit venus_exit(void)
++{
++	platform_unregister_drivers(venus_drivers, ARRAY_SIZE(venus_drivers));
++}
++module_exit(venus_exit);
+ 
+ MODULE_DESCRIPTION("Qualcomm Venus video encoder and decoder driver");
+ MODULE_LICENSE("GPL v2");
+diff --git a/drivers/media/platform/qcom/venus/core.h b/drivers/media/platform/qcom/venus/core.h
+index 7a57d596a..23b778b62 100644
+--- a/drivers/media/platform/qcom/venus/core.h
++++ b/drivers/media/platform/qcom/venus/core.h
+@@ -232,6 +232,8 @@ struct venus_core {
+ 	void *eos_buf;
+ 	dma_addr_t eos_dma;
+ 	struct device *dev_enc;
++	/* content-protection banks: bitstream, pixel, non-pixel (core.c) */
++	struct device *sec_dev[3];
+ 	unsigned int use_tz;
+ 	struct video_firmware {
+ 		struct device *dev;
+@@ -560,6 +562,8 @@ struct venus_inst {
+ 	unsigned int bit_depth;
+ 	unsigned int pic_struct;
+ 	bool next_buf_last;
++	bool secure;	/* a protected-video session: buffers in the secure banks */
++	struct intbuf *sec_eos;	/* a secure session's end-of-stream buffer */
+ 	bool drain_active;
+ 	enum venus_inst_modes flags;
+ 	struct ida dpb_ids;
+@@ -636,4 +640,8 @@ is_fw_rev_or_older(struct venus_core *core, u32 vmajor, u32 vminor, u32 vrev)
+ }
+ 
+ void venus_close_common(struct venus_inst *inst, struct file *filp);
++struct device *venus_secure_dev(struct venus_core *core, unsigned int vmid);
++
++struct intbuf;
++
+ #endif
+diff --git a/drivers/media/platform/qcom/venus/helpers.c b/drivers/media/platform/qcom/venus/helpers.c
+index 84640e54a..58a0043ac 100644
+--- a/drivers/media/platform/qcom/venus/helpers.c
++++ b/drivers/media/platform/qcom/venus/helpers.c
+@@ -4,6 +4,8 @@
+  * Copyright (C) 2017 Linaro Ltd.
+  */
+ #include <linux/dma-buf.h>
++#include <linux/firmware/qcom/qcom_scm.h>
++#include <linux/qcom_cp_heap.h>
+ #include <linux/idr.h>
+ #include <linux/list.h>
+ #include <linux/mutex.h>
+@@ -37,8 +39,130 @@ struct intbuf {
+ 	unsigned long attrs;
+ 	enum dpb_buf_owner owned_by;
+ 	u32 dpb_out_tag;
++	/* a secure instance's: protected memory through a secure bank */
++	struct dma_buf *dbuf;
++	struct dma_buf_attachment *att;
++	struct sg_table *sgt;
+ };
+ 
++/*
++ * A secure instance's internal and DPB buffers are protected memory, each
++ * type with the content-protection VMID and through the firmware's secure
++ * bank stock's driver uses for it (msm_smem.c): bitstream for input,
++ * scratch and persist; pixel for output, output2 and scratch 2; non-pixel
++ * for scratch 1 and persist 1.
++ */
++static unsigned int intbuf_vmid(struct venus_inst *inst, u32 type)
++{
++	u32 ver = inst->core->res->hfi_version;
++
++	if (type == HFI_BUFFER_OUTPUT || type == HFI_BUFFER_OUTPUT2 ||
++	    type == HFI_BUFFER_INTERNAL_SCRATCH_2(ver))
++		return QCOM_SCM_VMID_CP_PIXEL;
++	if (type == HFI_BUFFER_INTERNAL_SCRATCH_1(ver) || type == HFI_BUFFER_INTERNAL_PERSIST_1)
++		return QCOM_SCM_VMID_CP_NON_PIXEL;
++	return QCOM_SCM_VMID_CP_BITSTREAM;
++}
++
++static int intbuf_alloc(struct venus_inst *inst, struct intbuf *buf)
++{
++	struct device *dev;
++	unsigned int vmid;
++	int ret;
++
++	if (!inst->secure) {
++		buf->va = dma_alloc_attrs(inst->core->dev, buf->size, &buf->da,
++					  GFP_KERNEL, buf->attrs);
++		return buf->va ? 0 : -ENOMEM;
++	}
++	vmid = intbuf_vmid(inst, buf->type);
++	dev = venus_secure_dev(inst->core, vmid);
++	if (!dev)
++		return -ENODEV;
++	buf->dbuf = qcom_cp_heap_alloc(vmid, buf->size);
++	if (IS_ERR(buf->dbuf)) {
++		ret = PTR_ERR(buf->dbuf);
++		buf->dbuf = NULL;
++		return ret;
++	}
++	buf->att = dma_buf_attach(buf->dbuf, dev);
++	if (IS_ERR(buf->att)) {
++		ret = PTR_ERR(buf->att);
++		goto put;
++	}
++	buf->sgt = dma_buf_map_attachment_unlocked(buf->att, DMA_BIDIRECTIONAL);
++	if (IS_ERR(buf->sgt)) {
++		ret = PTR_ERR(buf->sgt);
++		goto detach;
++	}
++	if (buf->sgt->nents != 1) {
++		dev_err(dev, "secure buffer in %u pieces\n", buf->sgt->nents);
++		ret = -EINVAL;
++		goto unmap;
++	}
++	buf->da = sg_dma_address(buf->sgt->sgl);
++	buf->va = NULL;
++	return 0;
++unmap:
++	dma_buf_unmap_attachment_unlocked(buf->att, buf->sgt, DMA_BIDIRECTIONAL);
++detach:
++	dma_buf_detach(buf->dbuf, buf->att);
++put:
++	dma_buf_put(buf->dbuf);
++	buf->dbuf = NULL;
++	return ret;
++}
++
++static void intbuf_free(struct venus_inst *inst, struct intbuf *buf)
++{
++	if (buf->dbuf) {
++		dma_buf_unmap_attachment_unlocked(buf->att, buf->sgt, DMA_BIDIRECTIONAL);
++		dma_buf_detach(buf->dbuf, buf->att);
++		dma_buf_put(buf->dbuf);
++		buf->dbuf = NULL;
++		return;
++	}
++	dma_free_attrs(inst->core->dev, buf->size, buf->va, buf->da, buf->attrs);
++}
++
++/*
++ * A secure session's end-of-stream buffer: the firmware checks it against
++ * the content-protection map like any input, so the core's buffer, outside
++ * it, fails the session. Allocated on first use, freed with the instance.
++ */
++int venus_helper_secure_eos(struct venus_inst *inst, dma_addr_t *da)
++{
++	struct intbuf *buf = inst->sec_eos;
++	int ret;
++
++	if (!buf) {
++		buf = kzalloc_obj(*buf);
++		if (!buf)
++			return -ENOMEM;
++		buf->type = HFI_BUFFER_INPUT;
++		buf->size = VENUS_EOS_BUF_SIZE;
++		ret = intbuf_alloc(inst, buf);
++		if (ret) {
++			kfree(buf);
++			return ret;
++		}
++		inst->sec_eos = buf;
++	}
++	*da = buf->da;
++	return 0;
++}
++EXPORT_SYMBOL_GPL(venus_helper_secure_eos);
++
++void venus_helper_free_secure_eos(struct venus_inst *inst)
++{
++	if (!inst->sec_eos)
++		return;
++	intbuf_free(inst, inst->sec_eos);
++	kfree(inst->sec_eos);
++	inst->sec_eos = NULL;
++}
++EXPORT_SYMBOL_GPL(venus_helper_free_secure_eos);
++
+ bool venus_helper_check_codec(struct venus_inst *inst, u32 v4l2_pixfmt)
+ {
+ 	struct venus_core *core = inst->core;
+@@ -96,8 +220,7 @@ static void free_dpb_buf(struct venus_inst *inst, struct intbuf *buf)
+ 	ida_free(&inst->dpb_ids, buf->dpb_out_tag);
+ 
+ 	list_del_init(&buf->list);
+-	dma_free_attrs(inst->core->dev, buf->size, buf->va, buf->da,
+-		       buf->attrs);
++	intbuf_free(inst, buf);
+ 	kfree(buf);
+ }
+ 
+@@ -163,7 +286,6 @@ EXPORT_SYMBOL_GPL(venus_helper_free_dpb_bufs);
+ int venus_helper_alloc_dpb_bufs(struct venus_inst *inst)
+ {
+ 	struct venus_core *core = inst->core;
+-	struct device *dev = core->dev;
+ 	enum hfi_version ver = core->res->hfi_version;
+ 	struct hfi_buffer_requirements bufreq;
+ 	u32 buftype = inst->dpb_buftype;
+@@ -203,12 +325,9 @@ int venus_helper_alloc_dpb_bufs(struct venus_inst *inst)
+ 		buf->size = dpb_size;
+ 		buf->attrs = DMA_ATTR_WRITE_COMBINE |
+ 			     DMA_ATTR_NO_KERNEL_MAPPING;
+-		buf->va = dma_alloc_attrs(dev, buf->size, &buf->da, GFP_KERNEL,
+-					  buf->attrs);
+-		if (!buf->va) {
+-			ret = -ENOMEM;
++		ret = intbuf_alloc(inst, buf);
++		if (ret)
+ 			goto fail;
+-		}
+ 		buf->owned_by = DRIVER;
+ 
+ 		id = ida_alloc_min(&inst->dpb_ids, VB2_MAX_FRAME, GFP_KERNEL);
+@@ -259,12 +378,9 @@ static int intbufs_set_buffer(struct venus_inst *inst, u32 type)
+ 		buf->size = bufreq.size;
+ 		buf->attrs = DMA_ATTR_WRITE_COMBINE |
+ 			     DMA_ATTR_NO_KERNEL_MAPPING;
+-		buf->va = dma_alloc_attrs(dev, buf->size, &buf->da, GFP_KERNEL,
+-					  buf->attrs);
+-		if (!buf->va) {
+-			ret = -ENOMEM;
++		ret = intbuf_alloc(inst, buf);
++		if (ret)
+ 			goto fail;
+-		}
+ 
+ 		memset(&bd, 0, sizeof(bd));
+ 		bd.buffer_size = buf->size;
+@@ -284,7 +400,7 @@ static int intbufs_set_buffer(struct venus_inst *inst, u32 type)
+ 	return 0;
+ 
+ dma_free:
+-	dma_free_attrs(dev, buf->size, buf->va, buf->da, buf->attrs);
++	intbuf_free(inst, buf);
+ fail:
+ 	kfree(buf);
+ 	return ret;
+@@ -306,8 +422,7 @@ static int intbufs_unset_buffers(struct venus_inst *inst)
+ 		ret = hfi_session_unset_buffers(inst, &bd);
+ 
+ 		list_del_init(&buf->list);
+-		dma_free_attrs(inst->core->dev, buf->size, buf->va, buf->da,
+-			       buf->attrs);
++		intbuf_free(inst, buf);
+ 		kfree(buf);
+ 	}
+ 
+@@ -396,8 +511,7 @@ int venus_helper_intbufs_realloc(struct venus_inst *inst)
+ 
+ 		ret = hfi_session_unset_buffers(inst, &bd);
+ 
+-		dma_free_attrs(inst->core->dev, buf->size, buf->va, buf->da,
+-			       buf->attrs);
++		intbuf_free(inst, buf);
+ 
+ 		list_del_init(&buf->list);
+ 		kfree(buf);
+@@ -642,6 +756,9 @@ static bool is_codec_config(struct venus_inst *inst, struct vb2_buffer *vb)
+ 
+ 	if (pixfmt != V4L2_PIX_FMT_H264 && pixfmt != V4L2_PIX_FMT_HEVC)
+ 		return false;
++	/* a secure session's input is protected: the CPU can't read it */
++	if (inst->secure)
++		return false;
+ 	/* parameter sets are small: leave pictures unread */
+ 	if (end <= start || end - start > SZ_4K)
+ 		return false;
+@@ -1977,6 +2094,23 @@ int venus_helper_vb2_buf_prepare(struct vb2_buffer *vb)
+ 	    vb2_plane_size(vb, 0) < inst->input_buf_size)
+ 		return -EINVAL;
+ 
++	/*
++	 * A secure session writes through the secure banks: into memory that
++	 * isn't protected for the bank's VMID that is a protection fault, and
++	 * the SoC resets. Only protected buffers of the right kind get in.
++	 */
++	if (inst->secure) {
++		unsigned int vmid = V4L2_TYPE_IS_OUTPUT(vb->type) ?
++				    QCOM_SCM_VMID_CP_BITSTREAM : QCOM_SCM_VMID_CP_PIXEL;
++
++		if (qcom_cp_heap_vmid(vb->planes[0].dbuf) != vmid) {
++			dev_err_ratelimited(inst->core->dev,
++					    "secure session: buffer %u isn't protected memory for VMID %u\n",
++					    vb->index, vmid);
++			return -EINVAL;
++		}
++	}
++
+ 	return 0;
+ }
+ EXPORT_SYMBOL_GPL(venus_helper_vb2_buf_prepare);
+@@ -2163,6 +2297,19 @@ int venus_helper_vb2_start_streaming(struct venus_inst *inst)
+ 	if (ret)
+ 		goto err_unreg_bufs;
+ 
++	/*
++	 * msm8996: the thresholds TrustZone programs into the video core are
++	 * lost when its power domain collapses; stock's driver has them
++	 * restored (TZBSP_VIDEO_SET_STATE, RESTORE_THRESHOLD) after a session
++	 * loads its resources, which secure decoding needs (venus_hfi.c)
++	 */
++	if (inst->secure && inst->core->use_tz) {
++		int r = qcom_scm_set_remote_state(2, 0);
++
++		if (r)
++			dev_warn(inst->core->dev, "restoring the thresholds: %d\n", r);
++	}
++
+ 	ret = hfi_session_start(inst);
+ 	if (ret)
+ 		goto err_unload_res;
+diff --git a/drivers/media/platform/qcom/venus/helpers.h b/drivers/media/platform/qcom/venus/helpers.h
+index c67e07fef..8dccbf8e7 100644
+--- a/drivers/media/platform/qcom/venus/helpers.h
++++ b/drivers/media/platform/qcom/venus/helpers.h
+@@ -76,4 +76,6 @@ int venus_helper_get_profile_level(struct venus_inst *inst, u32 *profile, u32 *l
+ int venus_helper_set_profile_level(struct venus_inst *inst, u32 profile, u32 level);
+ int venus_helper_set_stride(struct venus_inst *inst, unsigned int aligned_width,
+ 			    unsigned int aligned_height);
++int venus_helper_secure_eos(struct venus_inst *inst, dma_addr_t *da);
++void venus_helper_free_secure_eos(struct venus_inst *inst);
+ #endif
+diff --git a/drivers/media/platform/qcom/venus/vdec.c b/drivers/media/platform/qcom/venus/vdec.c
+index 0a5fc3c0a..149c6bf76 100644
+--- a/drivers/media/platform/qcom/venus/vdec.c
++++ b/drivers/media/platform/qcom/venus/vdec.c
+@@ -8,6 +8,7 @@
+ #include <linux/platform_device.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/slab.h>
++#include <linux/firmware/qcom/qcom_scm.h>
+ #include <media/v4l2-ioctl.h>
+ #include <media/v4l2-event.h>
+ #include <media/v4l2-ctrls.h>
+@@ -622,7 +623,16 @@ vdec_decoder_cmd(struct file *file, void *fh, struct v4l2_decoder_cmd *cmd)
+ 		 * avoids misapplying this quirk and breaking VP9 decode on SC7280.
+ 		 */
+ 
+-		if (inst->core->eos_buf) {
++		if (inst->secure) {
++			dma_addr_t da;
++
++			ret = venus_helper_secure_eos(inst, &da);
++			if (ret)
++				goto unlock;
++			fdata.device_addr = da;
++			fdata.alloc_len = VENUS_EOS_BUF_SIZE;
++			fdata.clnt_data = VIDEO_MAX_FRAME;
++		} else if (inst->core->eos_buf) {
+ 			/* the tag matches no vb2 buffer */
+ 			fdata.device_addr = inst->core->eos_dma;
+ 			fdata.alloc_len = VENUS_EOS_BUF_SIZE;
+@@ -1805,6 +1815,10 @@ static int m2m_queue_init(void *priv, struct vb2_queue *src_vq,
+ 	src_vq->allow_zero_bytesused = 1;
+ 	src_vq->min_queued_buffers = 0;
+ 	src_vq->dev = inst->core->dev;
++	if (inst->secure) {
++		src_vq->dev = venus_secure_dev(inst->core, QCOM_SCM_VMID_CP_BITSTREAM);
++		src_vq->io_modes = VB2_DMABUF;
++	}
+ 	src_vq->lock = &inst->ctx_q_lock;
+ 	ret = vb2_queue_init(src_vq);
+ 	if (ret)
+@@ -1820,6 +1834,10 @@ static int m2m_queue_init(void *priv, struct vb2_queue *src_vq,
+ 	dst_vq->allow_zero_bytesused = 1;
+ 	dst_vq->min_queued_buffers = 0;
+ 	dst_vq->dev = inst->core->dev;
++	if (inst->secure) {
++		dst_vq->dev = venus_secure_dev(inst->core, QCOM_SCM_VMID_CP_PIXEL);
++		dst_vq->io_modes = VB2_DMABUF;
++	}
+ 	dst_vq->lock = &inst->ctx_q_lock;
+ 	return vb2_queue_init(dst_vq);
+ }
+@@ -1917,6 +1935,7 @@ static int vdec_close(struct file *file)
+ 	if (!inst->buf_count && inst->state != INST_UNINIT)
+ 		vdec_session_release(inst);
+ 	venus_close_common(inst, file);
++	venus_helper_free_secure_eos(inst);
+ 	ida_destroy(&inst->dpb_ids);
+ 	vdec_pm_put(inst, false);
+ 
+diff --git a/drivers/media/platform/qcom/venus/vdec_ctrls.c b/drivers/media/platform/qcom/venus/vdec_ctrls.c
+index 36ed955b0..53c00e473 100644
+--- a/drivers/media/platform/qcom/venus/vdec_ctrls.c
++++ b/drivers/media/platform/qcom/venus/vdec_ctrls.c
+@@ -4,18 +4,67 @@
+  * Copyright (C) 2017 Linaro Ltd.
+  */
+ #include <linux/types.h>
++#include <linux/firmware/qcom/qcom_scm.h>
+ #include <media/v4l2-ctrls.h>
++#include <media/v4l2-mem2mem.h>
+ 
+ #include "core.h"
+ #include "helpers.h"
+ #include "vdec.h"
+ 
++/*
++ * Protected video (prototype control): the session's buffers are
++ * content-protected memory in the firmware's secure banks. Only dma-bufs
++ * (from the qcom,cp-bitstream and qcom,cp-pixel heaps), set before any.
++ */
++#define V4L2_CID_VENUS_SECURE	(V4L2_CID_CODEC_BASE | 0x2000)
++
++static int vdec_set_secure(struct venus_inst *inst, bool on)
++{
++	struct venus_core *core = inst->core;
++	struct device *bs = venus_secure_dev(core, QCOM_SCM_VMID_CP_BITSTREAM);
++	struct device *px = venus_secure_dev(core, QCOM_SCM_VMID_CP_PIXEL);
++	struct vb2_queue *src, *dst;
++
++	if (on && (!bs || !px || !venus_secure_dev(core, QCOM_SCM_VMID_CP_NON_PIXEL)))
++		return -ENODEV;
++	if (!inst->m2m_ctx) {	/* at open: the queues take it then */
++		inst->secure = on;
++		return 0;
++	}
++	src = v4l2_m2m_get_src_vq(inst->m2m_ctx);
++	dst = v4l2_m2m_get_dst_vq(inst->m2m_ctx);
++	if (vb2_is_busy(src) || vb2_is_busy(dst))
++		return -EBUSY;
++	inst->secure = on;
++	src->dev = on ? bs : core->dev;
++	dst->dev = on ? px : core->dev;
++	src->io_modes = on ? VB2_DMABUF : VB2_MMAP | VB2_DMABUF;
++	dst->io_modes = src->io_modes;
++	return 0;
++}
++
++static const struct v4l2_ctrl_ops vdec_ctrl_ops;
++
++static const struct v4l2_ctrl_config vdec_secure_ctrl = {
++	.ops = &vdec_ctrl_ops,
++	.id = V4L2_CID_VENUS_SECURE,
++	.name = "Secure Session (protected video)",
++	.type = V4L2_CTRL_TYPE_BOOLEAN,
++	.min = 0,
++	.max = 1,
++	.step = 1,
++	.def = 0,
++};
++
+ static int vdec_op_s_ctrl(struct v4l2_ctrl *ctrl)
+ {
+ 	struct venus_inst *inst = ctrl_to_inst(ctrl);
+ 	struct vdec_controls *ctr = &inst->controls.dec;
+ 
+ 	switch (ctrl->id) {
++	case V4L2_CID_VENUS_SECURE:
++		return vdec_set_secure(inst, ctrl->val);
+ 	case V4L2_CID_MPEG_VIDEO_DECODER_MPEG4_DEBLOCK_FILTER:
+ 		ctr->post_loop_deb_mode = ctrl->val;
+ 		break;
+@@ -98,7 +147,7 @@ int vdec_ctrl_init(struct venus_inst *inst)
+ 	struct v4l2_ctrl *ctrl;
+ 	int ret;
+ 
+-	ret = v4l2_ctrl_handler_init(&inst->ctrl_handler, 12);
++	ret = v4l2_ctrl_handler_init(&inst->ctrl_handler, 13);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -179,6 +228,8 @@ int vdec_ctrl_init(struct venus_inst *inst)
+ 			  V4L2_CID_MPEG_VIDEO_DEC_CONCEAL_COLOR, 0,
+ 			  0xffffffffffffLL, 1, 0x8000800010LL);
+ 
++	v4l2_ctrl_new_custom(&inst->ctrl_handler, &vdec_secure_ctrl, NULL);
++
+ 	ret = inst->ctrl_handler.error;
+ 	if (ret) {
+ 		v4l2_ctrl_handler_free(&inst->ctrl_handler);
+-- 
+2.56.1
+

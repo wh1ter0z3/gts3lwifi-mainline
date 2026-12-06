@@ -1,0 +1,261 @@
+From cad0ae76fac7769c634c9fb96acf39bdcfdb94e7 Mon Sep 17 00:00:00 2001
+From: psigod <psigod@example.com>
+Date: Sun, 6 Dec 2026 06:59:23 +0000
+Subject: [PATCH 1/4] iommu/arm-smmu-qcom: msm8996 secure context banks for the
+ video firmware
+
+On msm8996 the video firmware's content-protection banks are "master
+side secure": HLOS programs the context bank, but every page-table page
+must be readable by the bank's VMID (CP_BITSTREAM, CP_PIXEL or
+CP_NON_PIXEL), as the downstream kernel's arm_smmu_assign_table does. A
+client device with qcom,secure-vmid gets an io-pgtable allocator whose
+pages are assigned to {HLOS: RW, VMID: R} through TrustZone.
+
+Assigning sleeps and the DMA API maps with GFP_ATOMIC, so table pages
+come from a pool of already assigned pages that a work item refills.
+
+Signed-off-by: psigod <psigod@example.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c | 207 ++++++++++++++++++++-
+ drivers/iommu/arm/arm-smmu/arm-smmu.h      |   1 +
+ 2 files changed, 207 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c b/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c
+index 795e8ec7e..93afd18c7 100644
+--- a/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c
++++ b/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c
+@@ -706,12 +706,217 @@ static const struct qcom_smmu_config qcom_smmu_impl0_cfg = {
+ 	.reg_offset = qcom_smmu_impl0_reg_offset,
+ };
+ 
++/*
++ * msm8996: a context bank whose client is a content-protection bank of the
++ * video firmware (its device has qcom,secure-vmid) gets page tables that
++ * VMID may read, as the downstream kernel's "master side secure" banks
++ * (arm_smmu_assign_table): each table page is assigned to {HLOS: RW,
++ * VMID: R} through TrustZone and given back to HLOS when freed.
++ *
++ * Assigning sleeps, but the DMA API maps with GFP_ATOMIC, so table pages
++ * come from a pool of pages that are already assigned, refilled by a work
++ * item; when the pool is empty and the caller may sleep after all, a page
++ * is assigned on the spot. Freed pages go back to the pool. The pool lives
++ * as long as the domain, which for these banks is as long as the device.
++ */
++#define QCOM_SECURE_POOL_LOW	32
++#define QCOM_SECURE_POOL_HIGH	64
++#define QCOM_SECURE_POOL_MAX	128
++#define QCOM_SECURE_POOL_ORDER	4
++
++struct qcom_smmu_secure_pool {
++	spinlock_t lock;
++	unsigned int count;
++	void *pages[QCOM_SECURE_POOL_MAX];
++	u32 vmid;
++	struct work_struct refill;
++};
++
++/* 2^order zeroed pages, assigned to {HLOS: RW, VMID: R}; sleeps */
++static void *qcom_smmu_secure_pages_new(u32 vmid, unsigned int order)
++{
++	struct qcom_scm_vmperm perms[] = {
++		{ QCOM_SCM_VMID_HLOS, QCOM_SCM_PERM_RW },
++		{ vmid, QCOM_SCM_PERM_READ },
++	};
++	u64 src = BIT(QCOM_SCM_VMID_HLOS);
++	struct page *page;
++
++	page = alloc_pages(GFP_KERNEL | __GFP_ZERO | __GFP_NOWARN |
++			   (order ? __GFP_NORETRY : 0), order);
++	if (!page)
++		return NULL;
++	if (qcom_scm_assign_mem(page_to_phys(page), PAGE_SIZE << order, &src,
++				perms, ARRAY_SIZE(perms))) {
++		__free_pages(page, order);
++		return NULL;
++	}
++	split_page(page, order);
++	return page_address(page);
++}
++
++static void qcom_smmu_secure_pages_release(u32 vmid, void *pages, size_t len)
++{
++	struct qcom_scm_vmperm perm = { QCOM_SCM_VMID_HLOS, QCOM_SCM_PERM_RWX };
++	u64 src = BIT(QCOM_SCM_VMID_HLOS) | BIT(vmid);
++
++	if (qcom_scm_assign_mem(virt_to_phys(pages), len, &src, &perm, 1)) {
++		pr_err("arm-smmu: a secure page table stays with TrustZone: leaking it\n");
++		return;
++	}
++	free_pages_exact(pages, len);
++}
++
++static void qcom_smmu_secure_pool_refill(struct work_struct *work)
++{
++	struct qcom_smmu_secure_pool *pool =
++		container_of(work, struct qcom_smmu_secure_pool, refill);
++	unsigned int order = QCOM_SECURE_POOL_ORDER, i, n;
++	unsigned long flags;
++	void *pages;
++
++	for (;;) {
++		spin_lock_irqsave(&pool->lock, flags);
++		n = pool->count;
++		spin_unlock_irqrestore(&pool->lock, flags);
++		if (n >= QCOM_SECURE_POOL_HIGH)
++			return;
++		pages = qcom_smmu_secure_pages_new(pool->vmid, order);
++		if (!pages && order) {
++			order = 0;
++			continue;
++		}
++		if (!pages)
++			return;
++		spin_lock_irqsave(&pool->lock, flags);
++		for (i = 0; i < 1U << order; i++) {
++			void *p = pages + i * PAGE_SIZE;
++
++			if (pool->count < QCOM_SECURE_POOL_MAX) {
++				pool->pages[pool->count++] = p;
++				p = NULL;
++			}
++			if (p) {
++				spin_unlock_irqrestore(&pool->lock, flags);
++				qcom_smmu_secure_pages_release(pool->vmid, p, PAGE_SIZE);
++				spin_lock_irqsave(&pool->lock, flags);
++			}
++		}
++		spin_unlock_irqrestore(&pool->lock, flags);
++	}
++}
++
++/* sleeping is fine: the DMA API's GFP_ATOMIC doesn't mean atomic context */
++static bool qcom_smmu_secure_may_sleep(gfp_t gfp)
++{
++	return gfpflags_allow_blocking(gfp) || preemptible();
++}
++
++static void *qcom_smmu_secure_pgtbl_alloc(void *cookie, size_t size, gfp_t gfp)
++{
++	struct arm_smmu_domain *smmu_domain = cookie;
++	struct qcom_smmu_secure_pool *pool = smmu_domain->secure_pool;
++	size_t len = PAGE_ALIGN(size);
++	unsigned long flags;
++	void *pages = NULL;
++	unsigned int n;
++
++	if (len == PAGE_SIZE) {
++		spin_lock_irqsave(&pool->lock, flags);
++		if (pool->count)
++			pages = pool->pages[--pool->count];
++		n = pool->count;
++		spin_unlock_irqrestore(&pool->lock, flags);
++		if (n < QCOM_SECURE_POOL_LOW)
++			schedule_work(&pool->refill);
++		if (pages) {
++			/* a freed table may have had entries */
++			memset(pages, 0, PAGE_SIZE);
++			return pages;
++		}
++	}
++	if (!qcom_smmu_secure_may_sleep(gfp))
++		return NULL;
++	if (len == PAGE_SIZE)
++		return qcom_smmu_secure_pages_new(pool->vmid, 0);
++
++	/* a larger table (a concatenated first level): only at domain setup */
++	pages = alloc_pages_exact(len, GFP_KERNEL | __GFP_ZERO);
++	if (pages) {
++		struct qcom_scm_vmperm perms[] = {
++			{ QCOM_SCM_VMID_HLOS, QCOM_SCM_PERM_RW },
++			{ pool->vmid, QCOM_SCM_PERM_READ },
++		};
++		u64 src = BIT(QCOM_SCM_VMID_HLOS);
++
++		if (qcom_scm_assign_mem(virt_to_phys(pages), len, &src, perms,
++					ARRAY_SIZE(perms))) {
++			free_pages_exact(pages, len);
++			pages = NULL;
++		}
++	}
++	return pages;
++}
++
++static void qcom_smmu_secure_pgtbl_free(void *cookie, void *pages, size_t size)
++{
++	struct arm_smmu_domain *smmu_domain = cookie;
++	struct qcom_smmu_secure_pool *pool = smmu_domain->secure_pool;
++	size_t len = PAGE_ALIGN(size);
++	unsigned long flags;
++
++	if (len == PAGE_SIZE) {
++		spin_lock_irqsave(&pool->lock, flags);
++		if (pool->count < QCOM_SECURE_POOL_MAX) {
++			pool->pages[pool->count++] = pages;
++			pages = NULL;
++		}
++		spin_unlock_irqrestore(&pool->lock, flags);
++		if (!pages)
++			return;
++	}
++	if (!qcom_smmu_secure_may_sleep(GFP_ATOMIC)) {
++		pr_err("arm-smmu: can't give a secure page table back here: leaking it\n");
++		return;
++	}
++	qcom_smmu_secure_pages_release(pool->vmid, pages, len);
++}
++
++static int qcom_msm8996_init_context(struct arm_smmu_domain *smmu_domain,
++				     struct io_pgtable_cfg *pgtbl_cfg, struct device *dev)
++{
++	struct qcom_smmu_secure_pool *pool;
++	u32 vmid;
++
++	if (!dev || of_property_read_u32(dev->of_node, "qcom,secure-vmid", &vmid))
++		return 0;
++	pool = smmu_domain->secure_pool;
++	if (!pool) {
++		pool = kzalloc_obj(*pool);
++		if (!pool)
++			return -ENOMEM;
++		spin_lock_init(&pool->lock);
++		INIT_WORK(&pool->refill, qcom_smmu_secure_pool_refill);
++		smmu_domain->secure_pool = pool;
++	}
++	pool->vmid = vmid;
++	schedule_work(&pool->refill);
++	pgtbl_cfg->alloc = qcom_smmu_secure_pgtbl_alloc;
++	pgtbl_cfg->free = qcom_smmu_secure_pgtbl_free;
++	dev_info(dev, "secure context bank, page tables shared with VMID %u\n", vmid);
++	return 0;
++}
++
++static const struct arm_smmu_impl qcom_msm8996_impl = {
++	.init_context = qcom_msm8996_init_context,
++};
++
+ /*
+  * It is not yet possible to use MDP SMMU with the bypass quirk on the msm8996,
+  * there are not enough context banks.
+  */
+ static const struct qcom_smmu_match_data msm8996_smmu_data = {
+-	.impl = NULL,
++	.impl = &qcom_msm8996_impl,
+ 	.adreno_impl = &qcom_adreno_smmu_v2_impl,
+ };
+ 
+diff --git a/drivers/iommu/arm/arm-smmu/arm-smmu.h b/drivers/iommu/arm/arm-smmu/arm-smmu.h
+index 26d2e33cd..9ab9cf3d1 100644
+--- a/drivers/iommu/arm/arm-smmu/arm-smmu.h
++++ b/drivers/iommu/arm/arm-smmu/arm-smmu.h
+@@ -384,6 +384,7 @@ struct arm_smmu_domain {
+ 	enum arm_smmu_domain_stage	stage;
+ 	struct mutex			init_mutex; /* Protects smmu pointer */
+ 	spinlock_t			cb_lock; /* Serialises ATS1* ops and TLB syncs */
++	void				*secure_pool; /* qcom: page tables a VMID reads */
+ 	struct iommu_domain		domain;
+ };
+ 
+-- 
+2.56.1
+

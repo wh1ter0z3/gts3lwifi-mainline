@@ -1,0 +1,709 @@
+From 3a173a885fab5b905ee3a9af3de26e0f142b2b5a Mon Sep 17 00:00:00 2001
+From: psigod <psigod@example.com>
+Date: Sun, 6 Dec 2026 06:59:24 +0000
+Subject: [PATCH 2/4] dma-buf: heaps: qcom content-protection heaps for msm8996
+
+Three heaps, qcom,cp-bitstream, qcom,cp-pixel and qcom,cp-non-pixel,
+whose memory is assigned to the video content-protection VMIDs through
+TrustZone and never mapped for the CPU. cp-bitstream buffers are one
+piece below 4 GiB for the 32-bit Widevine TrustZone app (modfd).
+qcom_cp_heap_alloc() serves kernel clients; qcom_cp_heap_vmid() tells a
+driver whether a dma-buf is protected memory, and for which VMID.
+
+TrustZone zeroes such memory when it goes back to HLOS and refuses to
+share it with HLOS. A test device (module parameter test) fills buffers
+before protecting them and gives them back.
+
+Signed-off-by: psigod <psigod@example.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/dma-buf/heaps/Kconfig        |   8 +
+ drivers/dma-buf/heaps/Makefile       |   1 +
+ drivers/dma-buf/heaps/qcom_cp_heap.c | 596 +++++++++++++++++++++++++++
+ include/linux/qcom_cp_heap.h         |  46 +++
+ 4 files changed, 651 insertions(+)
+ create mode 100644 drivers/dma-buf/heaps/qcom_cp_heap.c
+ create mode 100644 include/linux/qcom_cp_heap.h
+
+diff --git a/drivers/dma-buf/heaps/Kconfig b/drivers/dma-buf/heaps/Kconfig
+index bb729e915..09bd8b2f3 100644
+--- a/drivers/dma-buf/heaps/Kconfig
++++ b/drivers/dma-buf/heaps/Kconfig
+@@ -20,3 +20,11 @@ config DMABUF_HEAPS_CMA
+ 	  Choose this option to enable dma-buf CMA heap. This heap is backed
+ 	  by the Contiguous Memory Allocator (CMA). If your system has these
+ 	  regions, you should say Y here.
++
++config DMABUF_HEAPS_QCOM_CP
++	bool "Qualcomm content-protection DMA-BUF heaps"
++	depends on DMABUF_HEAPS && QCOM_SCM
++	help
++	  Heaps whose buffers TrustZone assigns to the video content-protection
++	  VMIDs (bitstream, pixel, non-pixel): memory the CPU can't read, for
++	  DRM-protected video through the decoder to the display (msm8996).
+diff --git a/drivers/dma-buf/heaps/Makefile b/drivers/dma-buf/heaps/Makefile
+index 974467791..6fa846280 100644
+--- a/drivers/dma-buf/heaps/Makefile
++++ b/drivers/dma-buf/heaps/Makefile
+@@ -1,3 +1,4 @@
+ # SPDX-License-Identifier: GPL-2.0
+ obj-$(CONFIG_DMABUF_HEAPS_SYSTEM)	+= system_heap.o
+ obj-$(CONFIG_DMABUF_HEAPS_CMA)		+= cma_heap.o
++obj-$(CONFIG_DMABUF_HEAPS_QCOM_CP)	+= qcom_cp_heap.o
+diff --git a/drivers/dma-buf/heaps/qcom_cp_heap.c b/drivers/dma-buf/heaps/qcom_cp_heap.c
+new file mode 100644
+index 000000000..86fa62943
+--- /dev/null
++++ b/drivers/dma-buf/heaps/qcom_cp_heap.c
+@@ -0,0 +1,596 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Content-protection dma-buf heaps for Qualcomm SoCs whose TrustZone assigns
++ * memory to the video content-protection VMIDs with hyp_assign
++ * (qcom_scm_assign_mem), as msm8996's downstream ION "system secure" heap
++ * did: qcom,cp-bitstream (VMID_CP_BITSTREAM: the decrypted stream, the
++ * decoder's input), qcom,cp-pixel (VMID_CP_PIXEL: decoded frames) and
++ * qcom,cp-non-pixel (VMID_CP_NON_PIXEL: the decoder's internal buffers).
++ *
++ * A buffer is zeroed, written back from the CPU caches and then assigned
++ * from HLOS to its VMID (read/write): the CPU must never touch it again, so
++ * there is no mmap, vmap or CPU access, and devices map it without cache
++ * maintenance. On release it is assigned back to HLOS, zeroed and freed; if
++ * TrustZone refuses to give it back it is leaked, never reused.
++ *
++ * qcom,cp-bitstream buffers are one piece below 4 GiB: the Widevine
++ * TrustZone app takes the decrypt destination as one physical address in a
++ * 32-bit field (qseecom's modfd commands).
++ *
++ * Test interface (qcom_cp_heap.test=1 only): /dev/qcom_cp_test allocates a
++ * buffer that stays with HLOS (ALLOC) until FILL writes data into it and
++ * assigns it; REVEAL gives an assigned buffer back to
++ * HLOS and lets it be mmapped, so that a decoder's protected output can be
++ * compared with a reference. Never for protected content.
++ */
++#include <linux/dma-buf.h>
++#include <linux/dma-heap.h>
++#include <linux/dma-mapping.h>
++#include <linux/err.h>
++#include <linux/firmware/qcom/qcom_scm.h>
++#include <linux/highmem.h>
++#include <linux/miscdevice.h>
++#include <linux/mm.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/scatterlist.h>
++#include <linux/slab.h>
++#include <linux/uaccess.h>
++#include <linux/qcom_cp_heap.h>
++
++#define CP_MAX_ORDER	10	/* 4 MiB chunks */
++
++static bool test;
++module_param(test, bool, 0444);
++MODULE_PARM_DESC(test, "test interface: fill before protecting, reveal after (never for content)");
++
++struct cp_heap {
++	const char *name;
++	unsigned int vmid;
++	bool one_piece;	/* one contiguous chunk below 4 GiB */
++	struct dma_heap *heap;
++};
++
++enum cp_state { CP_ASSIGNED, CP_DEFERRED, CP_REVEALED };
++
++struct cp_buffer {
++	struct cp_heap *heap;
++	struct sg_table sgt;
++	size_t size;
++	enum cp_state state;
++	struct mutex lock;	/* state */
++};
++
++struct cp_attachment {
++	struct sg_table sgt;
++};
++
++static struct platform_device *cp_pdev;	/* cache maintenance before assigning */
++
++static struct cp_heap cp_heaps[] = {
++	{ "qcom,cp-bitstream", QCOM_SCM_VMID_CP_BITSTREAM, true },
++	{ "qcom,cp-pixel", QCOM_SCM_VMID_CP_PIXEL, false },
++	{ "qcom,cp-non-pixel", QCOM_SCM_VMID_CP_NON_PIXEL, false },
++};
++
++static const struct dma_buf_ops cp_buf_ops;
++
++/* the first n chunks: HLOS -> vmid (to_cp) or back; to_cp fails with -(chunks done + 1) */
++static int cp_assign(struct sg_table *sgt, unsigned int n, unsigned int vmid, bool to_cp)
++{
++	struct qcom_scm_vmperm perm;
++	struct scatterlist *sg;
++	unsigned int i;
++	u64 src;
++
++	for_each_sgtable_sg(sgt, sg, i) {
++		if (i >= n)
++			break;
++		src = to_cp ? BIT(QCOM_SCM_VMID_HLOS) : BIT(vmid);
++		perm.vmid = to_cp ? vmid : QCOM_SCM_VMID_HLOS;
++		perm.perm = to_cp ? QCOM_SCM_PERM_RW : QCOM_SCM_PERM_RWX;
++		if (qcom_scm_assign_mem(sg_phys(sg), sg->length, &src, &perm, 1))
++			return to_cp ? -(int)(i + 1) : -EIO;
++	}
++	return 0;
++}
++
++/* written back from the CPU caches: no dirty line may be evicted into protected memory */
++static int cp_clean(struct sg_table *sgt)
++{
++	int ret = dma_map_sgtable(&cp_pdev->dev, sgt, DMA_TO_DEVICE, 0);
++
++	if (ret)
++		return ret;
++	dma_unmap_sgtable(&cp_pdev->dev, sgt, DMA_TO_DEVICE, DMA_ATTR_SKIP_CPU_SYNC);
++	return 0;
++}
++
++/*
++ * dropped from the CPU caches once HLOS has the memory back: lines from
++ * before it was protected (cp_clean writes back but keeps them) would hide
++ * what the device wrote
++ */
++static void cp_invalidate(struct sg_table *sgt)
++{
++	if (dma_map_sgtable(&cp_pdev->dev, sgt, DMA_FROM_DEVICE, DMA_ATTR_SKIP_CPU_SYNC))
++		return;
++	dma_unmap_sgtable(&cp_pdev->dev, sgt, DMA_FROM_DEVICE, 0);
++}
++
++/* the whole buffer to its VMID; on a failure the chunks done go back, or are leaked */
++static int cp_protect(struct cp_buffer *buf, bool *leaked)
++{
++	unsigned int n = buf->sgt.orig_nents;
++	int ret;
++
++	*leaked = false;
++	ret = cp_clean(&buf->sgt);
++	if (ret)
++		return ret;
++	ret = cp_assign(&buf->sgt, n, buf->heap->vmid, true);
++	if (!ret)
++		return 0;
++	pr_err("qcom_cp_heap: %s: assigning chunk %d of %u failed\n", buf->heap->name, -ret - 1, n);
++	if (-ret - 1 && cp_assign(&buf->sgt, -ret - 1, buf->heap->vmid, false)) {
++		pr_err("qcom_cp_heap: %s: TrustZone kept the rest: leaking %zu bytes\n",
++		       buf->heap->name, buf->size);
++		*leaked = true;
++	}
++	return -EIO;
++}
++
++static void cp_free_pages(struct sg_table *sgt)
++{
++	struct scatterlist *sg;
++	unsigned int i;
++
++	for_each_sgtable_sg(sgt, sg, i) {
++		struct page *p = sg_page(sg);
++		unsigned int k;
++
++		/* back with HLOS: nothing of the protected content stays */
++		for (k = 0; k < sg->length >> PAGE_SHIFT; k++)
++			clear_highpage(p + k);
++		__free_pages(p, get_order(sg->length));
++	}
++	sg_free_table(sgt);
++}
++
++static int cp_attach(struct dma_buf *dmabuf, struct dma_buf_attachment *att)
++{
++	struct cp_buffer *buf = dmabuf->priv;
++	struct scatterlist *s, *d;
++	struct cp_attachment *a;
++	unsigned int i;
++	int ret;
++
++	a = kzalloc_obj(*a);
++	if (!a)
++		return -ENOMEM;
++	ret = sg_alloc_table(&a->sgt, buf->sgt.orig_nents, GFP_KERNEL);
++	if (ret) {
++		kfree(a);
++		return ret;
++	}
++	d = a->sgt.sgl;
++	for_each_sgtable_sg(&buf->sgt, s, i) {
++		sg_set_page(d, sg_page(s), s->length, 0);
++		d = sg_next(d);
++	}
++	att->priv = a;
++	return 0;
++}
++
++static void cp_detach(struct dma_buf *dmabuf, struct dma_buf_attachment *att)
++{
++	struct cp_attachment *a = att->priv;
++
++	sg_free_table(&a->sgt);
++	kfree(a);
++}
++
++static struct sg_table *cp_map(struct dma_buf_attachment *att, enum dma_data_direction dir)
++{
++	struct cp_attachment *a = att->priv;
++	int ret;
++
++	/* no cache maintenance: the CPU may not touch the memory */
++	ret = dma_map_sgtable(att->dev, &a->sgt, dir, DMA_ATTR_SKIP_CPU_SYNC);
++	return ret ? ERR_PTR(ret) : &a->sgt;
++}
++
++static void cp_unmap(struct dma_buf_attachment *att, struct sg_table *sgt,
++		     enum dma_data_direction dir)
++{
++	dma_unmap_sgtable(att->dev, sgt, dir, DMA_ATTR_SKIP_CPU_SYNC);
++}
++
++static int cp_no_cpu(struct dma_buf *dmabuf, enum dma_data_direction dir)
++{
++	return -EPERM;
++}
++
++static int cp_mmap(struct dma_buf *dmabuf, struct vm_area_struct *vma)
++{
++	struct cp_buffer *buf = dmabuf->priv;
++	unsigned long addr = vma->vm_start;
++	struct scatterlist *sg;
++	unsigned int i;
++	int ret = 0;
++
++	/* only a revealed test buffer */
++	mutex_lock(&buf->lock);
++	if (buf->state != CP_REVEALED) {
++		mutex_unlock(&buf->lock);
++		return -EPERM;
++	}
++	for_each_sgtable_sg(&buf->sgt, sg, i) {
++		unsigned long len = min_t(unsigned long, sg->length, vma->vm_end - addr);
++
++		if (!len)
++			break;
++		ret = remap_pfn_range(vma, addr, page_to_pfn(sg_page(sg)), len, vma->vm_page_prot);
++		if (ret)
++			break;
++		addr += len;
++	}
++	mutex_unlock(&buf->lock);
++	return ret;
++}
++
++static int cp_no_vmap(struct dma_buf *dmabuf, struct iosys_map *map)
++{
++	return -EPERM;
++}
++
++static void cp_release(struct dma_buf *dmabuf)
++{
++	struct cp_buffer *buf = dmabuf->priv;
++
++	if (buf->state == CP_ASSIGNED &&
++	    cp_assign(&buf->sgt, buf->sgt.orig_nents, buf->heap->vmid, false)) {
++		pr_err("qcom_cp_heap: %s: TrustZone kept %zu bytes: leaking them\n",
++		       buf->heap->name, buf->size);
++		kfree(buf);
++		return;
++	}
++	cp_free_pages(&buf->sgt);
++	kfree(buf);
++}
++
++static const struct dma_buf_ops cp_buf_ops = {
++	.attach = cp_attach,
++	.detach = cp_detach,
++	.map_dma_buf = cp_map,
++	.unmap_dma_buf = cp_unmap,
++	.begin_cpu_access = cp_no_cpu,
++	.end_cpu_access = cp_no_cpu,
++	.mmap = cp_mmap,
++	.vmap = cp_no_vmap,
++	.release = cp_release,
++};
++
++static struct dma_buf *cp_alloc(struct cp_heap *ch, unsigned long len, u32 fd_flags, bool defer,
++				bool one_piece)
++{
++	DEFINE_DMA_BUF_EXPORT_INFO(exp);
++	size_t left = PAGE_ALIGN(len);
++	struct page **chunks = NULL;
++	unsigned int *orders = NULL;
++	unsigned int n = 0, max, i;
++	struct scatterlist *sg;
++	struct cp_buffer *buf;
++	struct dma_buf *dmabuf;
++	bool leaked;
++	int ret;
++
++	if (!left || (one_piece && left > (PAGE_SIZE << CP_MAX_ORDER)))
++		return ERR_PTR(-EINVAL);
++	max = DIV_ROUND_UP(left, PAGE_SIZE);
++	buf = kzalloc_obj(*buf);
++	chunks = kcalloc(max, sizeof(*chunks), GFP_KERNEL);
++	orders = kcalloc(max, sizeof(*orders), GFP_KERNEL);
++	if (!buf || !chunks || !orders) {
++		ret = -ENOMEM;
++		goto err;
++	}
++	buf->heap = ch;
++	buf->size = left;
++	mutex_init(&buf->lock);
++
++	/* zeroed chunks, as large as the allocator gives them */
++	while (left) {
++		unsigned int order = min_t(unsigned int, CP_MAX_ORDER, get_order(left));
++		struct page *p;
++
++		while ((PAGE_SIZE << order) > left && order)
++			order--;
++		if (one_piece) {
++			order = get_order(left);
++			p = alloc_pages(GFP_KERNEL | GFP_DMA32 | __GFP_ZERO | __GFP_NOWARN, order);
++		} else {
++			for (;;) {
++				p = alloc_pages(GFP_KERNEL | __GFP_ZERO | __GFP_NOWARN |
++						(order ? __GFP_NORETRY : 0), order);
++				if (p || !order)
++					break;
++				order--;
++			}
++		}
++		if (!p) {
++			ret = -ENOMEM;
++			goto err_pages;
++		}
++		chunks[n] = p;
++		orders[n++] = order;
++		left -= min_t(size_t, left, PAGE_SIZE << order);
++	}
++	ret = sg_alloc_table(&buf->sgt, n, GFP_KERNEL);
++	if (ret)
++		goto err_pages;
++	for_each_sgtable_sg(&buf->sgt, sg, i)
++		sg_set_page(sg, chunks[i], PAGE_SIZE << orders[i], 0);
++
++	if (defer) {
++		buf->state = CP_DEFERRED;
++	} else {
++		ret = cp_protect(buf, &leaked);
++		if (ret) {
++			if (leaked)
++				goto err_leak;
++			goto err_sgt;
++		}
++		buf->state = CP_ASSIGNED;
++	}
++
++	exp.ops = &cp_buf_ops;
++	exp.size = buf->size;
++	exp.flags = fd_flags;
++	exp.priv = buf;
++	dmabuf = dma_buf_export(&exp);
++	if (IS_ERR(dmabuf)) {
++		ret = PTR_ERR(dmabuf);
++		if (buf->state == CP_ASSIGNED &&
++		    cp_assign(&buf->sgt, buf->sgt.orig_nents, ch->vmid, false))
++			goto err_leak;
++		goto err_sgt;
++	}
++	kfree(chunks);
++	kfree(orders);
++	return dmabuf;
++
++err_sgt:
++	cp_free_pages(&buf->sgt);
++	n = 0;
++err_pages:
++	for (i = 0; i < n; i++)
++		__free_pages(chunks[i], orders[i]);
++err:
++	kfree(buf);
++	kfree(chunks);
++	kfree(orders);
++	return ERR_PTR(ret);
++err_leak:
++	kfree(buf);
++	kfree(chunks);
++	kfree(orders);
++	return ERR_PTR(-EIO);
++}
++
++static struct dma_buf *cp_heap_allocate(struct dma_heap *heap, unsigned long len,
++					u32 fd_flags, u64 heap_flags)
++{
++	struct cp_heap *ch = dma_heap_get_drvdata(heap);
++
++	return cp_alloc(ch, len, fd_flags, false, ch->one_piece);
++}
++
++/**
++ * qcom_cp_heap_alloc() - a content-protected buffer for a kernel client
++ * @vmid: QCOM_SCM_VMID_CP_BITSTREAM, _CP_PIXEL or _CP_NON_PIXEL
++ * @len: size in bytes
++ *
++ * Return: a dma-buf whose memory is assigned to @vmid, or an ERR_PTR.
++ */
++struct dma_buf *qcom_cp_heap_alloc(unsigned int vmid, size_t len)
++{
++	unsigned int i;
++
++	if (!cp_pdev)
++		return ERR_PTR(-EPROBE_DEFER);
++	for (i = 0; i < ARRAY_SIZE(cp_heaps); i++)
++		if (cp_heaps[i].vmid == vmid)
++			/* devices map it through their IOMMU: any pieces will do */
++			return cp_alloc(&cp_heaps[i], len, O_RDWR | O_CLOEXEC, false, false);
++	return ERR_PTR(-EINVAL);
++}
++EXPORT_SYMBOL_GPL(qcom_cp_heap_alloc);
++
++/**
++ * qcom_cp_heap_vmid() - the VMID a buffer's memory is assigned to
++ * @dmabuf: any dma-buf
++ *
++ * A device in a content-protection session may only be given such memory:
++ * its writes to anything else are a protection fault that resets the SoC.
++ *
++ * Return: the VMID, or 0 for a dma-buf that isn't protected memory.
++ */
++unsigned int qcom_cp_heap_vmid(struct dma_buf *dmabuf)
++{
++	struct cp_buffer *buf;
++	unsigned int vmid = 0;
++
++	if (!dmabuf || dmabuf->ops != &cp_buf_ops)
++		return 0;
++	buf = dmabuf->priv;
++	mutex_lock(&buf->lock);
++	if (buf->state == CP_ASSIGNED)
++		vmid = buf->heap->vmid;
++	mutex_unlock(&buf->lock);
++	return vmid;
++}
++EXPORT_SYMBOL_GPL(qcom_cp_heap_vmid);
++
++static const struct dma_heap_ops cp_heap_ops = {
++	.allocate = cp_heap_allocate,
++};
++
++/* the test interface */
++static long cp_test_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
++{
++	struct qcom_cp_test_alloc alloc;
++	struct qcom_cp_test_fill fill;
++	struct cp_buffer *buf;
++	struct dma_buf *dmabuf;
++	bool leaked;
++	long ret;
++	int fd;
++
++	switch (cmd) {
++	case QCOM_CP_TEST_ALLOC: {
++		unsigned int i;
++
++		if (copy_from_user(&alloc, (void __user *)arg, sizeof(alloc)))
++			return -EFAULT;
++		for (i = 0; i < ARRAY_SIZE(cp_heaps); i++)
++			if (cp_heaps[i].vmid == alloc.vmid)
++				break;
++		if (i == ARRAY_SIZE(cp_heaps))
++			return -EINVAL;
++		dmabuf = cp_alloc(&cp_heaps[i], alloc.len, O_RDWR | O_CLOEXEC, true,
++				  cp_heaps[i].one_piece);
++		if (IS_ERR(dmabuf))
++			return PTR_ERR(dmabuf);
++		fd = dma_buf_fd(dmabuf, O_CLOEXEC);
++		if (fd < 0) {
++			dma_buf_put(dmabuf);
++			return fd;
++		}
++		alloc.fd = fd;
++		return copy_to_user((void __user *)arg, &alloc, sizeof(alloc)) ? -EFAULT : 0;
++	}
++	case QCOM_CP_TEST_FILL:
++		if (copy_from_user(&fill, (void __user *)arg, sizeof(fill)))
++			return -EFAULT;
++		fd = fill.fd;
++		break;
++	case QCOM_CP_TEST_REVEAL:
++		if (get_user(fd, (int __user *)arg))
++			return -EFAULT;
++		break;
++	default:
++		return -ENOTTY;
++	}
++	dmabuf = dma_buf_get(fd);
++	if (IS_ERR(dmabuf))
++		return PTR_ERR(dmabuf);
++	if (dmabuf->ops != &cp_buf_ops) {
++		dma_buf_put(dmabuf);
++		return -EINVAL;
++	}
++	buf = dmabuf->priv;
++	mutex_lock(&buf->lock);
++	if (cmd == QCOM_CP_TEST_FILL) {
++		struct scatterlist *sg;
++		u64 done = 0;
++		unsigned int i;
++
++		ret = -EINVAL;
++		if (buf->state != CP_DEFERRED || fill.len > buf->size)
++			goto out;
++		for_each_sgtable_sg(&buf->sgt, sg, i) {
++			size_t len = min_t(u64, sg->length, fill.len - done);
++			unsigned int k;
++
++			for (k = 0; len && k < DIV_ROUND_UP(len, PAGE_SIZE); k++) {
++				void *va = kmap_local_page(sg_page(sg) + k);
++				size_t l = min_t(size_t, PAGE_SIZE, len - k * PAGE_SIZE);
++
++				ret = copy_from_user(va, u64_to_user_ptr(fill.data + done + k * PAGE_SIZE), l)
++					? -EFAULT : 0;
++				kunmap_local(va);
++				if (ret)
++					goto out;
++			}
++			done += len;
++		}
++		ret = cp_protect(buf, &leaked);
++		if (!ret)
++			buf->state = CP_ASSIGNED;
++	} else {
++		ret = -EINVAL;
++		if (buf->state != CP_ASSIGNED)
++			goto out;
++		ret = cp_assign(&buf->sgt, buf->sgt.orig_nents, buf->heap->vmid, false);
++		if (!ret) {
++			cp_invalidate(&buf->sgt);
++			buf->state = CP_REVEALED;
++		}
++	}
++out:
++	mutex_unlock(&buf->lock);
++	dma_buf_put(dmabuf);
++	return ret;
++}
++
++static const struct file_operations cp_test_fops = {
++	.owner = THIS_MODULE,
++	.unlocked_ioctl = cp_test_ioctl,
++};
++
++static struct miscdevice cp_test_dev = {
++	.minor = MISC_DYNAMIC_MINOR,
++	.name = "qcom_cp_test",
++	.fops = &cp_test_fops,
++};
++
++static int __init cp_heap_init(void)
++{
++	struct dma_heap_export_info exp = { .ops = &cp_heap_ops };
++	unsigned int i;
++	int ret;
++
++	if (!of_machine_is_compatible("qcom,msm8996") && !of_machine_is_compatible("qcom,apq8096"))
++		return 0;
++	if (!qcom_scm_is_available())
++		return -EPROBE_DEFER;
++	cp_pdev = platform_device_register_simple("qcom-cp-heap", -1, NULL, 0);
++	if (IS_ERR(cp_pdev)) {
++		ret = PTR_ERR(cp_pdev);
++		cp_pdev = NULL;
++		return ret;
++	}
++	ret = dma_coerce_mask_and_coherent(&cp_pdev->dev, DMA_BIT_MASK(64));
++	if (ret)
++		goto err;
++	for (i = 0; i < ARRAY_SIZE(cp_heaps); i++) {
++		exp.name = cp_heaps[i].name;
++		exp.priv = &cp_heaps[i];
++		cp_heaps[i].heap = dma_heap_add(&exp);
++		if (IS_ERR(cp_heaps[i].heap)) {
++			ret = PTR_ERR(cp_heaps[i].heap);
++			goto err;	/* dma-heaps can't be removed */
++		}
++	}
++	if (test) {
++		ret = misc_register(&cp_test_dev);
++		if (ret)
++			pr_warn("qcom_cp_heap: no test interface: %d\n", ret);
++		else
++			pr_warn("qcom_cp_heap: TEST INTERFACE ON: protected buffers can be revealed\n");
++	}
++	return 0;
++err:
++	platform_device_unregister(cp_pdev);
++	cp_pdev = NULL;
++	return ret;
++}
++late_initcall(cp_heap_init);	/* after qcom_scm */
++
++MODULE_DESCRIPTION("Qualcomm content-protection dma-buf heaps (hyp_assign)");
++MODULE_LICENSE("GPL");
++MODULE_IMPORT_NS("DMA_BUF");
++MODULE_IMPORT_NS("DMA_BUF_HEAP");
+diff --git a/include/linux/qcom_cp_heap.h b/include/linux/qcom_cp_heap.h
+new file mode 100644
+index 000000000..30a73a0c3
+--- /dev/null
++++ b/include/linux/qcom_cp_heap.h
+@@ -0,0 +1,46 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * Qualcomm content-protection dma-buf heaps (drivers/dma-buf/heaps/qcom_cp_heap.c)
++ */
++#ifndef _LINUX_QCOM_CP_HEAP_H
++#define _LINUX_QCOM_CP_HEAP_H
++
++#include <linux/err.h>
++#include <linux/ioctl.h>
++#include <linux/types.h>
++
++struct dma_buf;
++
++/* the test interface, /dev/qcom_cp_test (qcom_cp_heap.test=1) */
++struct qcom_cp_test_alloc {
++	__u32 vmid;	/* QCOM_SCM_VMID_CP_* */
++	__s32 fd;	/* out: a dma-buf, still with HLOS */
++	__u64 len;
++};
++
++struct qcom_cp_test_fill {
++	__s32 fd;
++	__u32 pad;
++	__u64 data;	/* user pointer */
++	__u64 len;
++};
++
++#define QCOM_CP_TEST_ALLOC	_IOWR('Q', 0x40, struct qcom_cp_test_alloc)
++#define QCOM_CP_TEST_FILL	_IOW('Q', 0x41, struct qcom_cp_test_fill)	/* then assigned */
++#define QCOM_CP_TEST_REVEAL	_IOW('Q', 0x42, __s32)	/* back to HLOS, mmappable */
++
++#if IS_ENABLED(CONFIG_DMABUF_HEAPS_QCOM_CP)
++struct dma_buf *qcom_cp_heap_alloc(unsigned int vmid, size_t len);
++unsigned int qcom_cp_heap_vmid(struct dma_buf *dmabuf);
++#else
++static inline struct dma_buf *qcom_cp_heap_alloc(unsigned int vmid, size_t len)
++{
++	return ERR_PTR(-ENODEV);
++}
++static inline unsigned int qcom_cp_heap_vmid(struct dma_buf *dmabuf)
++{
++	return 0;
++}
++#endif
++
++#endif
+-- 
+2.56.1
+
