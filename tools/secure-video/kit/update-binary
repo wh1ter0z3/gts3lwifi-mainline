@@ -24,8 +24,9 @@
 OUTFD=$2
 ZIP=$3
 W=/tmp/gts3-secure-video
-B=$W/boot
-V=$W/vendor
+B=$W/mnt-boot
+V=$W/mnt-vendor
+Z=$W/kit
 BOOT_DEV=${BOOT_DEV:-/dev/block/gts3/gts3_boot}
 VENDOR_DEV=${VENDOR_DEV:-/dev/block/gts3/android_vendor}
 KEEP=android/sv-backup
@@ -35,11 +36,12 @@ die() { ui "ERROR: $*"; ui "$CHANGED"; cleanup; exit 1; }
 cleanup() { umount "$V" 2> /dev/null; umount "$B" 2> /dev/null; cd /; rm -rf "$W"; }
 CHANGED="Nothing on the tablet was changed."
 
-# <src> <dst>: the contents only, into the existing file (label, owner, mode stay)
-put() { cat "$1" > "$2"; }
+# <src> <dst>: the contents only, into the existing file (label, owner, mode
+# stay); never a file onto itself (that would empty it)
+put() { [ "$1" -ef "$2" ] && return 1; cat "$1" > "$2"; }
 
 ui "Galaxy Tab S3: secure video test kit"
-rm -rf "$W" && mkdir -p "$B" "$V" && cd "$W" || die "no room in /tmp"
+rm -rf "$W" && mkdir -p "$B" "$V" "$Z" && cd "$Z" || die "no room in /tmp"
 unzip -o -q "$ZIP" -x 'META-INF/*' > /dev/null 2>&1
 MODE=$(cat mode 2> /dev/null)
 case "$MODE" in install|revert) ;; *) die "this zip has no mode (install or revert)" ;; esac
@@ -83,21 +85,28 @@ fi
 # install: everything there first, then the backup, then the files
 [ -s "kernel/Image.gz" ] && [ -s "kernel/dtb/$DTB" ] && [ -d vendor ] || die "this zip has no kernel or vendor files"
 (cd vendor && find . -type f) > files
+n=$(wc -l < files)
+[ "$n" -ge 1 ] && [ "$n" -le 64 ] || die "this zip's file list is wrong ($n files)"
 while read -r f; do
 	case "$f" in
 	./lib/modules/*|./lib*/libv4l2_codec2_*|./lib*/libminigbm_gralloc*|./etc/media_codecs_v4l2_c2.xml|./etc/selinux/*)
 		[ -f "$V/$f" ] || die "the vendor has no ${f#./}: not the vendor this kit is for" ;;
 	esac
 done < files
-if [ ! -d "$K" ]; then
-	mkdir -p "$K/vendor" && cp "$B/gts3/android/Image.gz" "$B/gts3/android/gts3.dtb" "$K/" &&
-		cp -p "$V/build.prop" "$K/vendor/build.prop" || die "can't keep the old files (is the boot partition full?)"
-	while read -r f; do
-		[ -f "$V/$f" ] || continue
-		mkdir -p "$K/vendor/${f%/*}" && cp -p "$V/$f" "$K/vendor/$f" || die "can't keep ${f#./}"
-	done < files
-	sync
-fi
+# the backup: every file the kit replaces, as it was before the first
+# install. Each run adds what the backup hasn't got and never overwrites what
+# it has, and it is complete before anything is written, so a file not in it
+# yet is still the original (a run that stopped halfway leaves no gaps).
+mkdir -p "$K/vendor" || die "can't keep the old files (is the boot partition full?)"
+for f in Image.gz gts3.dtb; do
+	[ -f "$K/$f" ] || cp "$B/gts3/android/$f" "$K/$f" || die "can't keep $f"
+done
+[ -f "$K/vendor/build.prop" ] || cp -p "$V/build.prop" "$K/vendor/build.prop" || die "can't keep build.prop"
+while read -r f; do
+	[ -f "$V/$f" ] && [ ! -f "$K/vendor/$f" ] || continue
+	mkdir -p "$K/vendor/${f%/*}" && cp -p "$V/$f" "$K/vendor/$f" || die "can't keep ${f#./}"
+done < files
+sync
 
 CHANGED="Partly installed: install this zip again, or gts3-secure-video-revert.zip."
 cp kernel/Image.gz "$B/gts3/android/Image.gz.svnew" && mv "$B/gts3/android/Image.gz.svnew" "$B/gts3/android/Image.gz" &&
@@ -118,16 +127,12 @@ sed -e '/^debug\.stagefright\.c2-poolmask=/d' -e '/^ro\.vendor\.v4l2_codec2\.sec
 	-e '/^ro\.product\.vendor\.brand=/d' -e '/^ro\.product\.vendor\.device=/d' \
 	-e '/^ro\.product\.vendor\.manufacturer=/d' -e '/^ro\.product\.vendor\.model=/d' \
 	-e '/^ro\.product\.vendor\.name=/d' -e '/^ro\.product\.property_source_order=/d' "$P" > prop.new &&
-	cat >> prop.new <<EOF &&
-debug.stagefright.c2-poolmask=0x660000
-ro.vendor.v4l2_codec2.secure_heap=qcom,cp-bitstream
-ro.product.vendor.brand=samsung
-ro.product.vendor.manufacturer=samsung
-ro.product.vendor.device=$MODEL
-ro.product.vendor.name=${MODEL}xx
-ro.product.vendor.model=$SM
-ro.product.property_source_order=vendor,odm,product,system_ext,system
-EOF
+	printf '%s\n' debug.stagefright.c2-poolmask=0x660000 \
+		ro.vendor.v4l2_codec2.secure_heap=qcom,cp-bitstream \
+		ro.product.vendor.brand=samsung ro.product.vendor.manufacturer=samsung \
+		"ro.product.vendor.device=$MODEL" "ro.product.vendor.name=${MODEL}xx" \
+		"ro.product.vendor.model=$SM" \
+		ro.product.property_source_order=vendor,odm,product,system_ext,system >> prop.new &&
 	cat prop.new > "$P" || die "can't write build.prop"
 sync
 ui "Installed for the $SM. Start Android from lk2nd."
