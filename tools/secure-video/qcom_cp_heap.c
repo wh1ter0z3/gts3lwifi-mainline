@@ -32,6 +32,7 @@
 struct cp_heap {
 	const char *name;
 	int vmid;
+	bool one_piece;	/* one contiguous chunk below 4 GiB */
 };
 
 struct cp_buffer {
@@ -47,9 +48,14 @@ struct cp_attachment {
 static struct platform_device *cp_pdev;	/* cache maintenance before assigning */
 
 static struct cp_heap cp_heaps[] = {
-	{ "qcom,cp-bitstream", QCOM_SCM_VMID_CP_BITSTREAM },
-	{ "qcom,cp-pixel", QCOM_SCM_VMID_CP_PIXEL },
-	{ "qcom,cp-non-pixel", QCOM_SCM_VMID_CP_NON_PIXEL },
+	/*
+	 * The bitstream goes to the Widevine TrustZone app as one physical
+	 * address in a 32-bit field (qseecom's modfd commands): one piece,
+	 * below 4 GiB, up to 4 MiB
+	 */
+	{ "qcom,cp-bitstream", QCOM_SCM_VMID_CP_BITSTREAM, true },
+	{ "qcom,cp-pixel", QCOM_SCM_VMID_CP_PIXEL, false },
+	{ "qcom,cp-non-pixel", QCOM_SCM_VMID_CP_NON_PIXEL, false },
 };
 
 /* the first n chunks of sgt: HLOS -> vmid (to_cp) or back */
@@ -197,7 +203,7 @@ static struct dma_buf *cp_allocate(struct dma_heap *heap, unsigned long len,
 	struct dma_buf *dmabuf;
 	int ret;
 
-	if (!left)
+	if (!left || (ch->one_piece && left > (PAGE_SIZE << CP_MAX_ORDER)))
 		return ERR_PTR(-EINVAL);
 	max = DIV_ROUND_UP(left, PAGE_SIZE);
 	buf = kzalloc(sizeof(*buf), GFP_KERNEL);
@@ -217,12 +223,18 @@ static struct dma_buf *cp_allocate(struct dma_heap *heap, unsigned long len,
 
 		while ((PAGE_SIZE << order) > left && order)
 			order--;
-		for (;;) {
-			p = alloc_pages(GFP_KERNEL | __GFP_ZERO | __GFP_NOWARN |
-					(order ? __GFP_NORETRY : 0), order);
-			if (p || !order)
-				break;
-			order--;
+		if (ch->one_piece) {
+			/* the whole buffer, one piece, below 4 GiB */
+			order = get_order(left);
+			p = alloc_pages(GFP_KERNEL | GFP_DMA32 | __GFP_ZERO | __GFP_NOWARN, order);
+		} else {
+			for (;;) {
+				p = alloc_pages(GFP_KERNEL | __GFP_ZERO | __GFP_NOWARN |
+						(order ? __GFP_NORETRY : 0), order);
+				if (p || !order)
+					break;
+				order--;
+			}
 		}
 		if (!p) {
 			ret = -ENOMEM;
@@ -230,7 +242,7 @@ static struct dma_buf *cp_allocate(struct dma_heap *heap, unsigned long len,
 		}
 		chunks[n] = p;
 		orders[n++] = order;
-		left -= PAGE_SIZE << order;
+		left -= min_t(size_t, left, PAGE_SIZE << order);
 	}
 	ret = sg_alloc_table(&buf->sgt, n, GFP_KERNEL);
 	if (ret)
@@ -258,6 +270,8 @@ static struct dma_buf *cp_allocate(struct dma_heap *heap, unsigned long len,
 		goto err_sgt;
 	}
 
+	pr_debug("qcom_cp_heap: %s: %zu bytes, %u piece(s), first at %pa\n", ch->name,
+		 buf->size, n, &(phys_addr_t){ sg_phys(buf->sgt.sgl) });
 	exp.ops = &cp_buf_ops;
 	exp.size = buf->size;
 	exp.flags = fd_flags;
