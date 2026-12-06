@@ -1,0 +1,11 @@
+# test only (secure video gate 2): a root helper on a permissive build.
+# gsi-init copies <gsi dir>/odm/ into /odm: put this in .gts3/odm/etc/init/
+service gts3dbg /system/bin/sh /data/local/tmp/gts3dbg.sh
+    user root
+    group root
+    disabled
+    oneshot
+    seclabel u:r:shell:s0
+
+on property:debug.gts3.dbg=1
+    start gts3dbg

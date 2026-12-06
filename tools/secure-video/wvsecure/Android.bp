@@ -1,0 +1,15 @@
+// Secure video test tool (gate 2): never in an image (not in PRODUCT_PACKAGES)
+cc_binary {
+    name: "wvsecure",
+    srcs: ["wvsecure.cpp"],
+    shared_libs: [
+        "android.hardware.drm@1.0",
+        "android.hardware.drm@1.1",
+        "libcutils",
+        "libhidlbase",
+        "liblog",
+        "libmediandk",
+        "libutils",
+    ],
+    cflags: ["-Wall", "-Wno-unused-result"],
+}
