@@ -664,16 +664,30 @@ attach() {	# <loop device> <offset> <size>, in bytes, <file>
 loopnodes() {
 	for s in /sys/block/loop*; do
 		[ -r "$s/dev" ] || continue
-		d=/dev/block/${s##*/}
-		[ -b "$d" ] || { mm=$(cat "$s/dev") && mknod "$d" b "${mm%:*}" "${mm#*:}"; }
+		mm=$(cat "$s/dev") || continue
+		# Android keeps them in /dev/block; busybox's and older toybox's -f
+		# look in /dev (TWRP 3.7 on Samsung's kernel: no free loop device)
+		for d in /dev/block/${s##*/} /dev/${s##*/}; do
+			[ -b "$d" ] || mknod "$d" b "${mm%:*}" "${mm#*:}" 2> /dev/null
+		done
 	done
 }
-newloop() {	# a free loop device: the recovery's losetup, else the zip's busybox
-	# (an older toybox's -f only probes /dev/loopN and gives up on an unused one)
+# the first loop device with nothing attached, by sysfs (no backing file)
+sysfsloop() {
+	for s in /sys/block/loop*; do
+		[ -r "$s/dev" ] && [ ! -e "$s/loop/backing_file" ] || continue
+		d=/dev/block/${s##*/}
+		[ -b "$d" ] && ! grep -qx "$d" "$W/loops" 2> /dev/null && { echo "$d"; return 0; }
+	done
+	return 1
+}
+newloop() {	# a free loop device: the recovery's losetup, else the zip's busybox,
+	# else the first unused one in sysfs
 	for t in 1 2 3 4; do
 		loopnodes
 		d=$($LOSETUP -f 2> /dev/null) && [ -b "$d" ] && { echo "$d"; return 0; }
 		d=$("$GTS3_BB/tools/busybox" losetup -f 2> /dev/null) && [ -b "$d" ] && { echo "$d"; return 0; }
+		sysfsloop && return 0
 		sleep 0.3
 	done
 	return 1
