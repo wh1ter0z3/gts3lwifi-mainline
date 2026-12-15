@@ -175,6 +175,13 @@ fixroot() {
 	$E2FSCK -fy "$G/nura" > /dev/null 2>&1
 	[ $? -le 1 ] || die "e2fsck of Nura's root"
 	$RESIZE2FS "$G/nura" > /dev/null 2>&1 || die "resize2fs of Nura's root"
+	# metadata_csum_seed off: a recovery on Samsung's 3.18 kernel (TWRP 3.7)
+	# can't mount ext4 with it ("unsupported optional features (2000)"),
+	# and Nura doesn't need it (it only allows a new UUID on a mounted fs)
+	if [ -n "$TUNE2FS" ]; then
+		$TUNE2FS -O ^metadata_csum_seed "$G/nura" > /dev/null 2>&1 ||
+			ui "Nura: couldn't turn off metadata_csum_seed"
+	fi
 	# ext4's encrypt feature, for fscrypt (existing files are unaffected)
 	[ -z "$TUNE2FS" ] || $TUNE2FS -O encrypt "$G/nura" > /dev/null 2>&1 ||
 		ui "Nura: couldn't turn on ext4's encrypt feature (encryption stays off)"
