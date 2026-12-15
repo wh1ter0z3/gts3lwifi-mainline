@@ -719,14 +719,15 @@ FP_VEN="libbauthserver.so libbauthtzcommon.so libcrypto.so libegis_fp_normal_sen
 FP_HW="fingerprint.default.so gatekeeper.mdfpp.so"
 rm -rf "$FP"
 fp_from_fs() {	# <dir>: the libraries in a mounted file system
+	# (own variable names: wb_from keeps its r and l across this call)
 	[ ! -d "$FP" ] || return 0
-	for r in "$1" "$1/system" "$1/gts3/fingerprint"; do
-		[ -f "$r/vendor/lib64/hw/fingerprint.default.so" ] || continue
-		[ -d "$r/system/lib64" ] && s=system/lib64 || s=lib64
+	for fpr in "$1" "$1/system" "$1/gts3/fingerprint"; do
+		[ -f "$fpr/vendor/lib64/hw/fingerprint.default.so" ] || continue
+		[ -d "$fpr/system/lib64" ] && fps=system/lib64 || fps=lib64
 		mkdir -p "$FP.new/system/lib64" "$FP.new/vendor/lib64/hw" || return 1
-		for l in $FP_SYS; do cp "$r/$s/$l" "$FP.new/system/lib64/" || return 1; done
-		for l in $FP_VEN; do cp "$r/vendor/lib64/$l" "$FP.new/vendor/lib64/" || return 1; done
-		for l in $FP_HW; do cp "$r/vendor/lib64/hw/$l" "$FP.new/vendor/lib64/hw/" || return 1; done
+		for fpl in $FP_SYS; do cp "$fpr/$fps/$fpl" "$FP.new/system/lib64/" || return 1; done
+		for fpl in $FP_VEN; do cp "$fpr/vendor/lib64/$fpl" "$FP.new/vendor/lib64/" || return 1; done
+		for fpl in $FP_HW; do cp "$fpr/vendor/lib64/hw/$fpl" "$FP.new/vendor/lib64/hw/" || return 1; done
 		mv "$FP.new" "$FP"
 		return 0
 	done
