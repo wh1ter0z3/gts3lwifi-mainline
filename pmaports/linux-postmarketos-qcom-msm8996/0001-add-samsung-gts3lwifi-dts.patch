@@ -615,7 +615,7 @@ index 0000000000..9cd733b272
 +		gpio = <&tlmm 46 GPIO_ACTIVE_HIGH>;
 +		enable-active-high;
 +		regulator-boot-on;
-+		regulator-always-on;
++		/* not always-on: the panel turns it off with the display (#38) */
 +		vin-supply = <&vph_pwr>;
 +		pinctrl-names = "default";
 +		pinctrl-0 = <&lcd_ldo_en_default>;
